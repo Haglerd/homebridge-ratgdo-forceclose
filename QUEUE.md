@@ -83,6 +83,49 @@ Priority-ordered list of pending work items. Top = next to work.
 **Complexity:** S
 **Notes:** index.js:1072-1075 (definition), 1115 (sole call site). Four-line function used exactly once. Simplification category; no state-machine touch.
 
+### [P3] package.json has no "files" allowlist -- npm tarball ships .claude/, tests/, docs/, QUEUE.md
+**Status:** queued
+**Acceptance:** package.json declares a "files" array (index.js, config.schema.json, README.md, CHANGELOG.md, LICENSE); `npm pack --dry-run` lists no .claude/, tests/, shortcut/, docs/, QUEUE.md or CLAUDE.md
+**Source:** codebase-audit 2026-11-29
+**Complexity:** S
+**Notes:** No "files" field and no .npmignore exist, so publish.yml ships agent configs and the work queue to the registry. Bundle/dep-hygiene category; no state-machine touch; no schema-sync.
+
+### [P3] Three near-identical busy/cooldown/host-gate switch handlers and reset*Switch helpers
+**Status:** queued
+**Acceptance:** handleRebootOnSet and handleReconnectHKOnSet (and resetRebootSwitch/resetReconnectHKSwitch) share one gate/reset helper; behavior and log text unchanged; npm test passes. handleOnSet/resetSwitch left untouched (force-close path)
+**Source:** codebase-audit 2026-11-29
+**Complexity:** M
+**Notes:** index.js:348-387 and 408-462 duplicate ~25 lines (cooldown check, busy check, host check, reset timer). Duplication category; no state-machine touch. Deploy-to-Pi smoke recommended.
+
+### [P3] Repeated try { updateCharacteristic } catch { /* ignore */ } blocks and duplicated TargetDoorState derivation
+**Status:** queued
+**Acceptance:** Single safeUpdate(service, char, value) helper and single targetFromCurrent(hkCur) helper replace the inline copies at index.js:168-177, 340, 384, 459, 532-539, 546; no behavior change
+**Source:** codebase-audit 2026-11-29
+**Complexity:** S
+**Notes:** Open/Opening -> TargetDoorState.OPEN mapping is written twice (index.js:173-176 and 536-538). Duplication category; no state-machine touch.
+
+### [P3] Magic-number ms literals (HTTP timeouts, switch-reset delays, reconnect hold bounds) scattered through index.js
+**Status:** queued
+**Acceptance:** Named module-level constants for HTTP timeouts (5000/3000/2000), switch reset delays (800/500), and reconnect hold bounds (10000/30000, index.js:448); no value changes
+**Source:** codebase-audit 2026-11-29
+**Complexity:** S
+**Notes:** Excludes force-close polling/timing literals (see FC-2). Magic-number category; no state-machine touch; no schema-sync.
+
+### [P3] Orphaned setServiceName doc comment sits above mapDoorStateToHK
+**Status:** queued
+**Acceptance:** The setServiceName comment block (index.js:995-1001) moves directly above setServiceName (line 1018); mapDoorStateToHK keeps only its own comment
+**Source:** codebase-audit 2026-11-29
+**Complexity:** S
+**Notes:** Hygiene/architectural-drift; comment-only change.
+
+### [P3] Inline require('./package.json') in constructor and empty catch blocks hide errors
+**Status:** queued
+**Acceptance:** package.json version read once at module top; bare `catch (e) { /* ignore */ }` blocks in scheduleNextPoll/applyStatusToSensors log via log.debug instead of silently discarding
+**Source:** codebase-audit 2026-11-29
+**Complexity:** S
+**Notes:** index.js:157 (inline require per instance), 514, 532, 539, 546. Type-safety/hygiene category; no state-machine touch.
+
+
 ---
 
 ## Force-close-touch findings (DO NOT auto-queue)
@@ -94,6 +137,12 @@ These findings touch force-close state-machine timing. Human review required bef
 **Category:** state-machine / magic-number
 **Confidence:** high
 **Detail:** const MAX_WAIT_MS = 30000 hardcoded inside runForceClose() useForceClose branch. User-configurable closeWaitMs (default 60s, max 180s) applies only to the legacy obstFromStatus branch. A user with a slow door who sets closeWaitMs=60000 still hits the 30s ceiling in useForceClose mode -- FAILED log fires at line 669 even if the door was seconds from closing. Decision needed: wire MAX_WAIT_MS to closeWaitMs, or add a separate forceCloseWaitMs config key? Either path changes close-monitoring loop timing.
+
+### [FC-2] runForceClose is ~180 lines with hardcoded timing literals (force-close-touch)
+**File:line:** index.js:588-768 (literals at 641-643, 776, 803-804, 896)
+**Category:** oversized-function / magic-number / state-machine
+**Confidence:** high
+**Detail:** runForceClose mixes the useForceClose monitor loop and the legacy obstFromStatus Step 1/2/3 sequence in one function. POLL_INTERVAL_MS=500, SETTLE_AFTER_CLOSED_MS=1000, probeIntervalMs=500, verifyCloseStarted maxWaitMs=10000 and waitForRatgdoReady pollIntervalMs=250 are local literals. Splitting into hold/legacy functions and hoisting constants touches obstFromStatus ordering and close-monitoring timing. Human review required; do not auto-queue.
 
 ---
 
