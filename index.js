@@ -123,7 +123,7 @@ class RatgdoForceCloseAccessory {
     this.lastFiredAt = 0;
 
     // Digest auth nonce cache. After the first 401 challenge, we keep
-    // realm / nonce / qop / opaque / algorithm so subsequent requests
+    // realm / nonce / qop / opaque so subsequent requests
     // can send the Authorization header preemptively (with incrementing
     // nc) instead of doing the unauthed → 401 → authed dance every time.
     // Halves the request count to ratgdo on every force-close sequence,
@@ -1088,12 +1088,15 @@ class RatgdoForceCloseAccessory {
         throw err;
       }
       const params = parseAuthHeaderParams(err.wwwAuthenticate);
+      const challengeAlgorithm = (params.algorithm || 'MD5').toUpperCase();
+      if (challengeAlgorithm !== 'MD5') {
+        this.log.warn(`Digest challenge asks for algorithm=${challengeAlgorithm}, but this plugin only implements MD5 (what ratgdo uses); answering with MD5 — authentication will probably be rejected.`);
+      }
       this.cachedAuth = {
         realm: params.realm || '',
         nonce: params.nonce || '',
         qop: (params.qop || 'auth').split(',')[0].trim(),
         opaque: params.opaque,
-        algorithm: (params.algorithm || 'MD5').toUpperCase(),
         nc: 1,
       };
       const auth = buildDigestAuthHeaderFromCached(this.cachedAuth, this.username, this.password, method, uri);
@@ -1247,13 +1250,17 @@ function httpRequest(urlStr, { method = 'GET', headers = {}, body = null, timeou
 // auth, halving the number of HTTP requests we send to ratgdo per
 // force-close sequence. The caller is responsible for incrementing
 // cached.nc before calling.
+//
+// Only MD5 is implemented (it is what ratgdo's web server uses), so the
+// header always declares algorithm=MD5 to match the hash actually sent,
+// whatever the challenge named.
 function buildDigestAuthHeaderFromCached(cached, username, password, method, uri) {
   const crypto = require('crypto');
   const realm = cached.realm || '';
   const nonce = cached.nonce || '';
   const qop = cached.qop || 'auth';
   const opaque = cached.opaque;
-  const algorithm = cached.algorithm || 'MD5';
+  const algorithm = 'MD5';
 
   const md5 = (s) => crypto.createHash('md5').update(s).digest('hex');
   const ha1 = md5(`${username}:${realm}:${password}`);

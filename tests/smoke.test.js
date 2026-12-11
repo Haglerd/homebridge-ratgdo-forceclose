@@ -423,6 +423,49 @@ asyncTests.push(async () => {
   });
 }
 
+// --- Digest auth against a loopback server (real HTTP path, still offline) ---
+asyncTests.push(async () => {
+  const http = require('http');
+  const crypto = require('crypto');
+  const md5 = (s) => crypto.createHash('md5').update(s).digest('hex');
+  const seen = [];
+  const server = http.createServer((req, res) => {
+    const auth = req.headers.authorization;
+    seen.push({ method: req.method, url: req.url, auth, origin: req.headers.origin });
+    if (!auth) {
+      // Challenge names SHA-256; the plugin only does MD5 and must say so.
+      res.writeHead(401, { 'WWW-Authenticate': 'Digest realm="ratgdo", qop="auth", nonce="abc123", opaque="xyz", algorithm=SHA-256' });
+      return res.end();
+    }
+    const p = {};
+    auth.replace(/^Digest\s+/, '').replace(/(\w+)=(?:"([^"]*)"|([^,\s]*))/g, (m, k, q, b) => { p[k] = q !== undefined ? q : b; });
+    const expected = md5(`${md5('admin:ratgdo:secret')}:${p.nonce}:${p.nc}:${p.cnonce}:${p.qop}:${md5(`${req.method}:${p.uri}`)}`);
+    if (p.algorithm !== 'MD5' || p.response !== expected) {
+      res.writeHead(401, { 'WWW-Authenticate': 'Digest realm="ratgdo", qop="auth", nonce="abc123", opaque="xyz", algorithm=SHA-256' });
+      return res.end();
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ garageDoorState: 'Open' }));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const host = `http://127.0.0.1:${server.address().port}`;
+    const { acc, log } = makeAccessory({ ratgdoHost: host, username: 'admin', password: 'secret' });
+    assert.deepStrictEqual(await acc.getStatusJson(), { garageDoorState: 'Open' }, 'authenticated status read succeeds');
+    assert.deepStrictEqual(await acc.getStatusJson(), { garageDoorState: 'Open' }, 'second read reuses the cached nonce');
+    assert.strictEqual(seen.length, 3, 'challenge + authed request, then one preemptively authed request');
+    assert.strictEqual(seen[0].auth, undefined, 'first request is unauthenticated');
+    assert.match(seen[1].auth, /algorithm=MD5/, 'header declares the algorithm actually used');
+    assert.match(seen[1].auth, /nc=00000001/);
+    assert.match(seen[2].auth, /nc=00000002/, 'nonce count increments on reuse');
+    assert.match(seen[2].auth, /opaque="xyz"/, 'opaque echoed');
+    assert.strictEqual(seen[1].origin, host, 'Origin header matches the device URL');
+    assert.ok(log.has('warn', /algorithm=SHA-256.*only implements MD5/), 'non-MD5 challenge is called out in the log');
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
 // --- /setgdo POSTs carry an explicit timeout ---
 asyncTests.push(async () => {
   const { acc } = makeAccessory({});
@@ -501,6 +544,7 @@ Promise.all(asyncTests.map((t) => t())).then(() => {
     'close-not-started reporting',
     'force-close door tile updates',
     'completion logging',
+    'digest auth',
   ].join(', '), ')');
 }).catch((err) => {
   console.error(err);
