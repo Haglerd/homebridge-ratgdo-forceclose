@@ -2,6 +2,33 @@
 
 All notable changes to this plugin are documented in this file. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.0] — 2026-12-11
+
+Backlog cleanup from the code audits. Nothing in this release changes what the plugin sends to the door in the default forceClose mode, or when it accepts or ignores a command.
+
+### Fixed
+
+- **Door tile froze during a force-close.** The status poll pauses while a force-close runs and the monitoring loop did not feed its readings to the tile, so Home showed Open until the sequence ended. The tile now follows the door (Closing, then Closed) during the sequence. (#73)
+- **"Force close sequence complete." was logged after a failure.** It is now logged only when the door was confirmed Closed. (#79)
+- **A close request on an opening door was logged as "FAILED — motor refused override".** Current firmware only stops an opening door; that is now logged as a warning that says so. The legacy path's CRITICAL log no longer tells you to restore settings by hand (the restore is automatic). (#81)
+- **Legacy mode only: a healthy close was reported as lost** when the device's time-to-close delay (up to 30 s) was not zeroed by the run, because the check gave up after a fixed 10 s. The check now waits for the delay in effect. In forceClose mode the monitoring window grows with `forceCloseHoldMs`; at the default 3500 ms it is still 30 s. (#80)
+- **`ratgdoHost` with a path** (for example `http://ip/ui` pasted from the browser) made every request fail. The path is dropped with a warning. (#64)
+- **Digest auth header** named whatever algorithm the challenge asked for while the hash was always MD5. It now always says MD5 and warns on a non-MD5 challenge. ratgdo uses MD5, so nothing changes there. (#65)
+- Obstruction and motion sensor updates are guarded the same way as the door-tile updates, so a HomeKit error there no longer slows the status poll. (#74)
+- The pre-flight log no longer prints the obstruction-source setting in forceClose mode, where it is not used. (#72)
+
+### Changed
+
+- `engines.homebridge` is now `^1.8.0 || ^2.0.0` (was `^2.0.0-beta.0`). (#86)
+- Config UI: header, footer and the `forceCloseHoldMs` description describe the single-request forceClose mode instead of the legacy sequence and the removed plugin-side retries; `forceCloseHoldMs` is shown only while forceClose mode is on; `ratgdoHost` no longer declares `format: uri` (a bare IP is accepted); unknown keys under `deviceDefaults` are rejected by the UI instead of being dropped silently. (#70, #83, #87, #88, #93, #94)
+- Internal tidy-ups with no behaviour change: named timing constants, module-level plugin version, removed dead code, corrected comments. (#66, #67, #71, #75, #76, #77, #89)
+- Tests: the accessory is now constructed against a mock HAP runtime and exercised against an in-memory fake ratgdo; schema layout and engines checks tightened. (#82, #90, #92, #95)
+
+### Notes
+
+- No config change is needed. Existing installs pick this up on restart.
+- Not included: reporting a stopped door with the target it had before it stopped (#69). A stopped door still reports target Closed, as in 1.4.1.
+
 ## [1.4.1] — 2026-05-05
 
 ### Fixed
