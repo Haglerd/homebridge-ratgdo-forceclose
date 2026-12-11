@@ -48,6 +48,10 @@ for (const [name, prop] of Object.entries(schema.schema.properties)) {
   assert.notStrictEqual(prop.required, true, `property ${name} does not use deprecated 'required: true' (use schema.required array instead)`);
 }
 
+// ratgdoHost accepts a bare IP/hostname (the plugin adds http://), so the
+// schema must not demand a full URI.
+assert.strictEqual(schema.schema.properties.ratgdoHost.format, undefined, 'ratgdoHost has no format constraint that rejects a bare IP');
+
 // deviceDefaults is a closed set: a typo'd key must fail validation instead
 // of being dropped silently by the plugin's allowlist.
 assert.strictEqual(schema.schema.properties.deviceDefaults.additionalProperties, false, 'deviceDefaults rejects unknown keys');
