@@ -158,7 +158,7 @@
         "default": 3000,
         "minimum": 1000,
         "maximum": 60000,
-        "description": "How often the plugin reads /status.json from ratgdo to update the obstruction/motion sensors. Only runs when at least one sensor is enabled. Polling pauses during a force-close or reboot. Backs off automatically on transient connection errors."
+        "description": "How often the plugin reads /status.json from ratgdo to update the door tile and the obstruction/motion sensors. Runs whenever the door tile or at least one sensor is enabled. Polling pauses during a force-close, reboot or HomeKit reconnect."
       },
       "manageDeviceSettings": {
         "title": "Manage device settings from Homebridge",
