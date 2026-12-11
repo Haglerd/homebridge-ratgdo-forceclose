@@ -247,8 +247,90 @@ const asyncTests = [];
 }
 
 // ---------- 8. Behaviour (async, offline) ----------
-// Each entry is an async function. They stub the accessory's HTTP methods,
-// so nothing here opens a socket.
+// These replace the accessory's single HTTP entry point
+// (httpRequestWithAuth) with an in-memory fake ratgdo, so nothing here
+// opens a socket.
+
+// In-memory stand-in for the ratgdo HTTP API. `status` is what
+// GET /status.json returns (null = unreachable); `onSetGdo(pairs, dev)` runs
+// on every POST /setgdo so a test can script how the door reacts.
+function attachFakeDevice(acc, { status, onSetGdo }) {
+  const dev = { status, posts: [], gets: 0 };
+  acc.httpRequestWithAuth = async (urlStr, opts) => {
+    const u = new URL(urlStr);
+    assert.strictEqual(u.host, '127.0.0.1:9', 'request goes to the configured (fake) host');
+    if (opts.method === 'GET' && u.pathname === '/status.json') {
+      dev.gets++;
+      if (!dev.status) {
+        const err = new Error('connect ECONNREFUSED');
+        err.code = 'ECONNREFUSED';
+        throw err;
+      }
+      return { status: 200, body: JSON.stringify(dev.status) };
+    }
+    if (opts.method === 'POST' && u.pathname === '/setgdo') {
+      const pairs = Object.fromEntries(new URLSearchParams(opts.body));
+      dev.posts.push(pairs);
+      if (onSetGdo) onSetGdo(pairs, dev);
+      return { status: 200, body: '' };
+    }
+    throw new Error(`unexpected request ${opts.method} ${u.pathname}`);
+  };
+  return dev;
+}
+
+// --- Legacy path: the close-start window covers the device's TTC delay ---
+{
+  const run = async (config, status) => {
+    const { acc, log } = makeAccessory(Object.assign({ useForceClose: false, postCloseSettleMs: 0 }, config));
+    const dev = attachFakeDevice(acc, { status });
+    let windowMs = null;
+    acc.verifyCloseStarted = async (ms) => { windowMs = ms; return true; };
+    acc.waitForDoorClosed = async () => true;
+    await acc.runForceClose();
+    return { windowMs, dev, log };
+  };
+  const open = (extra) => Object.assign({ garageDoorState: 'Open', obstFromStatus: false, TTCseconds: 15 }, extra);
+
+  asyncTests.push(async () => {
+    // TTC not bundled: the device waits its full 15s before the door moves.
+    const r = await run({ bundleTtcZero: false }, open());
+    assert.ok(r.windowMs >= 15000 + 10000, `window covers TTC=15 (got ${r.windowMs}ms)`);
+    assert.deepStrictEqual(r.dev.posts, [{ obstFromStatus: 'true' }, { garageDoorState: '0' }, { obstFromStatus: 'false' }], 'legacy sequence: bypass, close, restore');
+  });
+  asyncTests.push(async () => {
+    // TTC bundled to 0 in Step 1: no warning delay, short window.
+    const r = await run({}, open());
+    assert.strictEqual(r.windowMs, 10000, 'TTC zeroed this run → base window');
+    assert.deepStrictEqual(r.dev.posts[0], { obstFromStatus: 'true', TTCseconds: '0' }, 'Step 1 bundles TTCseconds=0');
+    assert.deepStrictEqual(r.dev.posts[2], { obstFromStatus: 'false', TTCseconds: '15' }, 'Step 3 restores the original TTC');
+  });
+  asyncTests.push(async () => {
+    // Step 1 skipped (bypass already set): TTC is NOT zeroed even though
+    // bundleTtcZero is on, so the window must still cover it.
+    const r = await run({}, open({ obstFromStatus: true }));
+    assert.ok(r.windowMs >= 25000, `skip-Step-1 window covers TTC=15 (got ${r.windowMs}ms)`);
+    assert.deepStrictEqual(r.dev.posts, [{ garageDoorState: '0' }], 'only the close POST is sent');
+  });
+  asyncTests.push(async () => {
+    const r = await run({}, open({ TTCseconds: 0 }));
+    assert.strictEqual(r.windowMs, 10000, 'device TTC already 0 → base window');
+  });
+  asyncTests.push(async () => {
+    // TTC unknown (status.json has no TTCseconds): assume the 30s maximum.
+    const r = await run({}, { garageDoorState: 'Open', obstFromStatus: false });
+    assert.strictEqual(r.windowMs, 40000, 'unknown TTC → base + 30s');
+  });
+}
+
+// --- forceClose path: monitoring window scales with the hold time ---
+{
+  const windowFor = (holdMs) => makeAccessory({ forceCloseHoldMs: holdMs }).acc.forceCloseMonitorWindowMs();
+  assert.strictEqual(windowFor(3500), 30000, 'default hold keeps the 30s window');
+  assert.strictEqual(windowFor(1000), 30000, 'short hold keeps the 30s floor');
+  // Two 10s holds + 1.5s gap + ~2s to start + ~12s travel = 35.5s.
+  assert.ok(windowFor(10000) >= 35500, 'max hold: window covers both presses and the door travel');
+}
 
 Promise.all(asyncTests.map((t) => t())).then(() => {
   console.log('OK — all smoke tests passed (', [
@@ -259,6 +341,7 @@ Promise.all(asyncTests.map((t) => t())).then(() => {
     'mock-API registration',
     'accessory construction',
     'door state mapping',
+    'close-start windows',
   ].join(', '), ')');
 }).catch((err) => {
   console.error(err);
