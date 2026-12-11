@@ -64,23 +64,65 @@ assert.match(
 // ---------- 5. Mock-API smoke check ----------
 // Load index.js with a minimal mock api so we can assert it registers
 // itself. Catches "module crashes on load" regressions.
+//
+// The mock uses the real HAP enum values (so OPEN !== CLOSED !== STOPPED)
+// and records every setCharacteristic / updateCharacteristic call, which
+// lets the sections below check behaviour and not just "did not throw".
 
-const fakeChar = new Proxy({}, { get: () => fakeChar, apply: () => fakeChar });
-const fakeService = function () { return new Proxy({ getCharacteristic: () => fakeChar, setCharacteristic: () => fakeService, updateCharacteristic: () => undefined, addOptionalCharacteristic: () => undefined }, { get: (t, k) => t[k] || (() => fakeService) }); };
-fakeService.AccessoryInformation = fakeService;
-fakeService.Switch = fakeService;
-fakeService.GarageDoorOpener = fakeService;
-fakeService.ContactSensor = fakeService;
-fakeService.MotionSensor = fakeService;
+function fakeCharacteristicType(name, enums) {
+  return Object.assign({ charName: name }, enums || {});
+}
+
+const fakeCharacteristic = {
+  Manufacturer: fakeCharacteristicType('Manufacturer'),
+  Model: fakeCharacteristicType('Model'),
+  SerialNumber: fakeCharacteristicType('SerialNumber'),
+  FirmwareRevision: fakeCharacteristicType('FirmwareRevision'),
+  Name: fakeCharacteristicType('Name'),
+  ConfiguredName: fakeCharacteristicType('ConfiguredName'),
+  On: fakeCharacteristicType('On'),
+  ObstructionDetected: fakeCharacteristicType('ObstructionDetected'),
+  MotionDetected: fakeCharacteristicType('MotionDetected'),
+  CurrentDoorState: fakeCharacteristicType('CurrentDoorState', { OPEN: 0, CLOSED: 1, OPENING: 2, CLOSING: 3, STOPPED: 4 }),
+  TargetDoorState: fakeCharacteristicType('TargetDoorState', { OPEN: 0, CLOSED: 1 }),
+  ContactSensorState: fakeCharacteristicType('ContactSensorState', { CONTACT_DETECTED: 0, CONTACT_NOT_DETECTED: 1 }),
+};
+
+class FakeService {
+  constructor(displayName, subtype) {
+    this.displayName = displayName;
+    this.subtype = subtype;
+    this.set = {};      // charName -> last value from setCharacteristic
+    this.updates = [];  // [charName, value] from updateCharacteristic, in order
+    this.handlers = {}; // charName -> { onGet, onSet }
+  }
+  getCharacteristic(type) {
+    const h = this.handlers[type.charName] || (this.handlers[type.charName] = {});
+    const chain = {
+      onGet: (fn) => { h.onGet = fn; return chain; },
+      onSet: (fn) => { h.onSet = fn; return chain; },
+    };
+    return chain;
+  }
+  setCharacteristic(type, value) { this.set[type.charName] = value; return this; }
+  updateCharacteristic(type, value) { this.updates.push([type.charName, value]); return this; }
+  addOptionalCharacteristic() {}
+  // Last value pushed to HomeKit for a characteristic, or undefined.
+  lastUpdate(type) {
+    for (let i = this.updates.length - 1; i >= 0; i--) {
+      if (this.updates[i][0] === type.charName) return this.updates[i][1];
+    }
+    return undefined;
+  }
+}
+const fakeService = {};
+for (const kind of ['AccessoryInformation', 'Switch', 'GarageDoorOpener', 'ContactSensor', 'MotionSensor']) {
+  fakeService[kind] = class extends FakeService {};
+}
 
 const registered = [];
 const fakeApi = {
-  hap: {
-    Service: fakeService,
-    Characteristic: new Proxy({}, {
-      get: () => new Proxy(function () { return new Proxy({}, { get: () => () => undefined }); }, { get: () => 0 })
-    }),
-  },
+  hap: { Service: fakeService, Characteristic: fakeCharacteristic },
   registerAccessory: (name, alias, ctor) => {
     registered.push({ name, alias, ctor });
   },
@@ -94,10 +136,87 @@ assert.strictEqual(registered[0].name, 'homebridge-ratgdo-forceclose');
 assert.strictEqual(registered[0].alias, 'RatgdoForceClose', 'plugin alias matches schema pluginAlias');
 assert.strictEqual(typeof registered[0].ctor, 'function', 'registered ctor is a constructor');
 
-console.log('OK — all smoke tests passed (', [
-  'package.json',
-  'config.schema.json',
-  'index.js parse',
-  'FirmwareRevision wiring',
-  'mock-API registration',
-].join(', '), ')');
+// ---------- 6. Accessory construction ----------
+// Build the accessory against the mock HAP runtime. Everything stays
+// offline: the host is a loopback address that is never contacted, because
+// the status-poll timer the constructor arms is cleared before it can fire.
+
+const Accessory = registered[0].ctor;
+
+function makeLog() {
+  const lines = [];
+  const log = (...args) => lines.push(['info', args.join(' ')]);
+  for (const level of ['info', 'warn', 'error', 'debug']) {
+    log[level] = (...args) => lines.push([level, args.join(' ')]);
+  }
+  log.lines = lines;
+  log.has = (level, re) => lines.some(([l, msg]) => l === level && re.test(msg));
+  return log;
+}
+
+function makeAccessory(config) {
+  const log = makeLog();
+  const acc = new Accessory(log, Object.assign({ name: 'Test Door', ratgdoHost: 'http://127.0.0.1:9' }, config), fakeApi);
+  if (acc.statusPollTimer) clearTimeout(acc.statusPollTimer);
+  acc.statusPollTimer = null;
+  return { acc, log };
+}
+
+{
+  // Default config: information service + garage-door tile.
+  const { acc, log } = makeAccessory({});
+  const services = acc.getServices();
+  assert.ok(Array.isArray(services) && services.length === 2, 'default config exposes info + garage door services');
+  assert.ok(services[1] instanceof fakeService.GarageDoorOpener, 'default config presents a GarageDoorOpener');
+  assert.strictEqual(services[0].set.FirmwareRevision, pkg.version, 'FirmwareRevision is the package.json version');
+  assert.strictEqual(acc.ratgdoHost, 'http://127.0.0.1:9', 'ratgdoHost kept as configured');
+  assert.ok(!log.has('error', /./), 'default construction logs no errors');
+  for (const name of ['CurrentDoorState', 'TargetDoorState', 'ObstructionDetected']) {
+    assert.strictEqual(typeof services[1].handlers[name].onGet, 'function', `garage door ${name} has an onGet handler`);
+  }
+  assert.strictEqual(typeof services[1].handlers.TargetDoorState.onSet, 'function', 'garage door TargetDoorState has an onSet handler');
+}
+
+{
+  // Legacy switch UI with every optional service turned on.
+  const { acc } = makeAccessory({
+    presentAsGarageDoor: false,
+    enableRebootButton: true,
+    enableReconnectHKButton: true,
+    enableObstructionSensor: true,
+    enableMotionSensor: true,
+  });
+  const services = acc.getServices();
+  assert.strictEqual(services.length, 6, 'switch + reboot + reconnect + obstruction + motion + info services');
+  assert.ok(services[1] instanceof fakeService.Switch, 'presentAsGarageDoor=false presents a Switch');
+}
+
+{
+  // Missing host: constructs, reports the problem, never starts polling.
+  const log = makeLog();
+  const acc = new Accessory(log, { name: 'No Host' }, fakeApi);
+  assert.strictEqual(acc.ratgdoHost, null, 'missing ratgdoHost normalises to null');
+  assert.strictEqual(acc.statusPollTimer, null, 'no polling without a host');
+  assert.ok(log.has('error', /ratgdoHost/), 'missing ratgdoHost is logged as an error');
+  assert.ok(acc.getServices().length >= 2, 'accessory still exposes its services');
+}
+
+// ---------- 7. Behaviour (async, offline) ----------
+// Each entry is an async function. They stub the accessory's HTTP methods,
+// so nothing here opens a socket.
+
+const asyncTests = [];
+
+Promise.all(asyncTests.map((t) => t())).then(() => {
+  console.log('OK — all smoke tests passed (', [
+    'package.json',
+    'config.schema.json',
+    'index.js parse',
+    'FirmwareRevision wiring',
+    'mock-API registration',
+    'accessory construction',
+  ].join(', '), ')');
+}).catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
