@@ -160,6 +160,9 @@ class RatgdoForceCloseAccessory {
     // GarageDoorOpener service's CurrentDoorState getter and to decide
     // whether to skip the force-close (already Closed).
     this.lastDoorState = null;
+    // Last TargetDoorState derived from an observed door state. A door
+    // that stops part-way keeps this value (see targetForDoorState).
+    this.lastTargetState = null;
 
     if (this.presentAsGarageDoor) {
       this.garageDoorService = new Service.GarageDoorOpener(this.name);
@@ -169,12 +172,7 @@ class RatgdoForceCloseAccessory {
         .onGet(async () => mapDoorStateToHK(this.lastDoorState));
       this.garageDoorService
         .getCharacteristic(Characteristic.TargetDoorState)
-        .onGet(async () => {
-          const cur = mapDoorStateToHK(this.lastDoorState);
-          return (cur === Characteristic.CurrentDoorState.OPEN || cur === Characteristic.CurrentDoorState.OPENING)
-            ? Characteristic.TargetDoorState.OPEN
-            : Characteristic.TargetDoorState.CLOSED;
-        })
+        .onGet(async () => this.targetForDoorState(this.lastDoorState))
         .onSet(this.handleTargetDoorStateSet.bind(this));
       this.garageDoorService
         .getCharacteristic(Characteristic.ObstructionDetected)
@@ -520,25 +518,46 @@ class RatgdoForceCloseAccessory {
     }, delayMs);
   }
 
+  // TargetDoorState tracks the direction the door is heading: Open/Opening
+  // → OPEN, Closed/Closing → CLOSED. iOS uses it for the slider position.
+  // A door Stopped part-way is not heading anywhere, so it keeps the target
+  // derived from the last moving/resting state seen before it stopped: a
+  // door stopped while opening stays "target Open" (the next tap asks for
+  // Closed), one stopped while closing stays "target Closed" (the next tap
+  // asks for Open). With no earlier state to go on, a stopped door counts
+  // as OPEN — it is not shut. Unknown / not-yet-polled states are OPEN too,
+  // matching mapDoorStateToHK.
+  targetForDoorState(state) {
+    switch (state) {
+      case 'Closed':
+      case 'Closing':
+        return Characteristic.TargetDoorState.CLOSED;
+      case 'Stopped':
+        return this.lastTargetState !== null ? this.lastTargetState : Characteristic.TargetDoorState.OPEN;
+      default:
+        return Characteristic.TargetDoorState.OPEN;
+    }
+  }
+
+  // Push a newly observed garageDoorState string to the GarageDoorOpener
+  // tile. No-op when there is no tile or the state has not changed.
+  applyDoorState(state) {
+    if (!this.garageDoorService || typeof state !== 'string') return;
+    if (this.lastDoorState === state) return;
+    this.log.info(`Door state observed: ${this.lastDoorState || '(initial)'} → ${state}`);
+    this.lastDoorState = state;
+    const hkCur = mapDoorStateToHK(state);
+    try { this.garageDoorService.updateCharacteristic(Characteristic.CurrentDoorState, hkCur); } catch (e) { /* ignore */ }
+    const hkTgt = this.targetForDoorState(state);
+    this.lastTargetState = hkTgt;
+    try { this.garageDoorService.updateCharacteristic(Characteristic.TargetDoorState, hkTgt); } catch (e) { /* ignore */ }
+  }
+
   applyStatusToSensors(status) {
     // v1.2.2: drive the GarageDoorOpener tile from polled status. iOS Home
     // shows Open/Closed/Opening/Closing on the tile in real time as the
     // door physically moves — no manual refresh needed.
-    if (this.garageDoorService && typeof status.garageDoorState === 'string') {
-      if (this.lastDoorState !== status.garageDoorState) {
-        this.log.info(`Door state observed: ${this.lastDoorState || '(initial)'} → ${status.garageDoorState}`);
-        this.lastDoorState = status.garageDoorState;
-        const hkCur = mapDoorStateToHK(status.garageDoorState);
-        try { this.garageDoorService.updateCharacteristic(Characteristic.CurrentDoorState, hkCur); } catch (e) { /* ignore */ }
-        // TargetDoorState should track the direction we're heading. If
-        // door is Open/Opening, target is Open; if Closed/Closing, target
-        // is Closed. iOS uses this for the slider position.
-        const hkTgt = (hkCur === Characteristic.CurrentDoorState.OPEN || hkCur === Characteristic.CurrentDoorState.OPENING)
-          ? Characteristic.TargetDoorState.OPEN
-          : Characteristic.TargetDoorState.CLOSED;
-        try { this.garageDoorService.updateCharacteristic(Characteristic.TargetDoorState, hkTgt); } catch (e) { /* ignore */ }
-      }
-    }
+    this.applyDoorState(status.garageDoorState);
     if (this.garageDoorService && typeof status.garageObstructed === 'boolean') {
       if (this.lastObstructed !== status.garageObstructed) {
         // Drive ObstructionDetected on the door tile too (separate update
