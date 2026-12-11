@@ -23,7 +23,11 @@ assert.match(pkg.engines.homebridge, /\^2\.0/, 'engines.homebridge declares HB 2
 // A pre-release suffix (2.0.0-beta.0, -alpha, -rc) in the range is a leftover
 // from before the stable release and admits builds nobody should run.
 assert.doesNotMatch(pkg.engines.homebridge, /\d-[0-9A-Za-z]/, 'engines.homebridge has no pre-release suffix');
-assert.match(pkg.engines.node, /\^(18|20|22)/, 'engines.node declares supported LTS line');
+// Shape check only — no LTS line numbers here, so dropping an EOL release
+// from engines.node (or adding a new one) needs no change to this test.
+for (const range of pkg.engines.node.split('||')) {
+  assert.match(range.trim(), /^\^\d+\.\d+\.\d+$/, `engines.node entry "${range.trim()}" is a caret range on a full version`);
+}
 assert.ok(pkg.main, 'main entry present');
 assert.strictEqual(pkg.main, 'index.js', 'main entry is index.js');
 
