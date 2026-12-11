@@ -655,13 +655,9 @@ class RatgdoForceCloseAccessory {
 
     // useForceClose mode: single POST, ratgdo simulates wall-button hold.
     // Requires custom firmware that exposes the forceClose /setgdo handler
-    // (see README).
-    //
-    // Sec+1.0 GDO motors sometimes interpret the first hold-to-close as
-    // accidental and require a second attempt to confirm intent. The plugin
-    // auto-retries up to 2 times if the door doesn't transition to Closing
-    // within a few seconds of the POST. Each retry posts a fresh forceClose
-    // and re-verifies. Avoids requiring the user to tap the switch twice.
+    // (see README). The plugin sends that POST exactly once and never
+    // retries it — the two-press sequence, and any retry when the opener
+    // backs out, belong to the firmware (details below).
     if (this.useForceClose) {
       // v1.2.1: forceclose.5+ firmware does the full 2-press override
       // sequence inside a single POST (~8.5s firmware-side: press-hold-
