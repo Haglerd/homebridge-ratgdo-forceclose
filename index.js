@@ -596,14 +596,14 @@ class RatgdoForceCloseAccessory {
         const value = status.garageObstructed
           ? Characteristic.ContactSensorState.CONTACT_NOT_DETECTED
           : Characteristic.ContactSensorState.CONTACT_DETECTED;
-        this.obstructionService.updateCharacteristic(Characteristic.ContactSensorState, value);
+        try { this.obstructionService.updateCharacteristic(Characteristic.ContactSensorState, value); } catch (e) { /* ignore */ }
         this.log.info(`Obstruction ${status.garageObstructed ? 'DETECTED' : 'cleared'}`);
       }
     }
     if (this.motionService && typeof status.garageMotion === 'boolean') {
       if (this.lastMotion !== status.garageMotion) {
         this.lastMotion = status.garageMotion;
-        this.motionService.updateCharacteristic(Characteristic.MotionDetected, status.garageMotion);
+        try { this.motionService.updateCharacteristic(Characteristic.MotionDetected, status.garageMotion); } catch (e) { /* ignore */ }
         this.log.info(`Motion ${status.garageMotion ? 'detected' : 'cleared'}`);
       }
     }

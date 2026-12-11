@@ -214,6 +214,27 @@ function makeAccessory(config) {
   assert.deepStrictEqual(hostFor('192.168.1.50:8080/settings/?tab=1#x'), { host: 'http://192.168.1.50:8080', warned: true }, 'path, query and fragment dropped with a warning');
 }
 
+{
+  // Sensor updates: values reach HomeKit, and a throwing HAP call does not
+  // escape applyStatusToSensors (which would put the status poll into backoff).
+  const S = fakeCharacteristic.ContactSensorState;
+  const { acc } = makeAccessory({ enableObstructionSensor: true, enableMotionSensor: true });
+  const [, door, obstruction, motion] = acc.getServices();
+  acc.applyStatusToSensors({ garageDoorState: 'Open', garageObstructed: true, garageMotion: true });
+  assert.strictEqual(obstruction.lastUpdate(S), S.CONTACT_NOT_DETECTED, 'obstructed → contact not detected');
+  assert.strictEqual(motion.lastUpdate(fakeCharacteristic.MotionDetected), true, 'motion pushed');
+  assert.strictEqual(door.lastUpdate(fakeCharacteristic.ObstructionDetected), true, 'door tile obstruction pushed');
+  for (const svc of [door, obstruction, motion]) {
+    svc.updateCharacteristic = () => { throw new Error('HAP teardown'); };
+  }
+  assert.doesNotThrow(
+    () => acc.applyStatusToSensors({ garageDoorState: 'Closing', garageObstructed: false, garageMotion: false }),
+    'a throwing updateCharacteristic is contained'
+  );
+  assert.strictEqual(acc.lastObstructed, false, 'state still tracked when the HAP update throws');
+  assert.strictEqual(acc.lastMotion, false);
+}
+
 // Async checks are collected here and awaited at the bottom of the file.
 const asyncTests = [];
 
