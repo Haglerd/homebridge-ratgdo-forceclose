@@ -7,6 +7,10 @@ const { URL } = require('url');
 const PLUGIN_NAME = 'homebridge-ratgdo-forceclose';
 const ACCESSORY_NAME = 'RatgdoForceClose';
 
+// Response timeout for POST /setgdo. ratgdo answers /setgdo straight away —
+// also for forceClose, whose button hold runs after the reply — so this
+// does not need to scale with forceCloseHoldMs.
+const SETGDO_POST_TIMEOUT_MS = 5000;
 // How long after a close request the door may take to report Closing when
 // nothing delays it (the opener reacts ~1–2s after a press; the rest is
 // margin for slow status reads).
@@ -923,7 +927,9 @@ class RatgdoForceCloseAccessory {
   // ONCE at the end of the loop (verified in homekit-ratgdo32 web.cpp), so
   // bundling obstFromStatus and TTCseconds in one POST = one flash save =
   // one reboot, instead of two flashes / two reboots.
-  async postSetGdoMulti(pairs) {
+  //
+  // timeoutMs is optional; callers that expect a slow reply can raise it.
+  async postSetGdoMulti(pairs, timeoutMs = SETGDO_POST_TIMEOUT_MS) {
     const url = `${this.ratgdoHost}/setgdo`;
     const body = Object.entries(pairs)
       .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(formatVal(v))}`)
@@ -937,6 +943,7 @@ class RatgdoForceCloseAccessory {
         'Connection': 'close',
       },
       body,
+      timeoutMs,
     });
   }
 

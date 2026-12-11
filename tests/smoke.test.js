@@ -271,6 +271,7 @@ function attachFakeDevice(acc, { status, onSetGdo }) {
     if (opts.method === 'POST' && u.pathname === '/setgdo') {
       const pairs = Object.fromEntries(new URLSearchParams(opts.body));
       dev.posts.push(pairs);
+      dev.lastPostOpts = opts;
       if (onSetGdo) onSetGdo(pairs, dev);
       return { status: 200, body: '' };
     }
@@ -322,6 +323,18 @@ function attachFakeDevice(acc, { status, onSetGdo }) {
     assert.strictEqual(r.windowMs, 40000, 'unknown TTC → base + 30s');
   });
 }
+
+// --- /setgdo POSTs carry an explicit timeout ---
+asyncTests.push(async () => {
+  const { acc } = makeAccessory({});
+  const dev = attachFakeDevice(acc, { status: { garageDoorState: 'Open' } });
+  await acc.postSetGdoMulti({ garageDoorState: 1 });
+  assert.strictEqual(dev.lastPostOpts.timeoutMs, 5000, 'default /setgdo timeout is explicit (5000ms)');
+  assert.strictEqual(dev.lastPostOpts.headers['Content-Type'], 'application/x-www-form-urlencoded');
+  await acc.postSetGdoMulti({ TTCseconds: 0 }, 8000);
+  assert.strictEqual(dev.lastPostOpts.timeoutMs, 8000, 'caller can pass a longer timeout');
+  assert.deepStrictEqual(dev.posts, [{ garageDoorState: '1' }, { TTCseconds: '0' }]);
+});
 
 // --- A close that does not start: what gets logged, what gets restored ---
 {
