@@ -111,7 +111,7 @@
         "default": 3500,
         "minimum": 1000,
         "maximum": 10000,
-        "description": "How long ratgdo simulates the wall-button hold when 'Use forceClose' is ON. 3500ms (3.5s) covers most GDO motors. Bump higher if the motor refuses the hold; some Sec+ 1.0 motors need 4–5s. The plugin auto-retries up to 3 times if the door doesn't start moving."
+        "description": "How long ratgdo holds each simulated wall-button press when 'Use forceClose' is ON. 3500ms (3.5s) covers most GDO motors. Bump higher if the motor refuses the hold; some Sec+ 1.0 motors need 4–5s. The plugin sends one forceClose request and does not retry; the two-press sequence, and any retry when the opener backs out, are handled by the ratgdo firmware."
       },
       "enableRebootButton": {
         "title": "Add a Reboot ratgdo switch",
