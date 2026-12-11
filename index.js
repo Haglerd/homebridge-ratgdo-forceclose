@@ -43,7 +43,7 @@ class RatgdoForceCloseAccessory {
     this.name = this.config.name || 'Force Close Garage';
 
     // Required: ratgdo base URL
-    this.ratgdoHost = normalizeHost(this.config.ratgdoHost);
+    this.ratgdoHost = normalizeHost(this.config.ratgdoHost, (msg) => this.log.warn(msg));
 
     // Optional digest auth (only needed if you've enabled "Require Password" on ratgdo)
     this.username = this.config.username || null;
@@ -1146,11 +1146,24 @@ function setServiceName(service, name) {
   }
 }
 
-function normalizeHost(host) {
+// ratgdo serves /status.json and /setgdo from the root of its web server,
+// so anything after the host (a path pasted from the browser's address bar,
+// a query string) would make every request miss. Such a tail is dropped,
+// with a warning through the optional `warn` callback.
+function normalizeHost(host, warn) {
   if (!host) return null;
   let h = String(host).trim();
   if (!/^https?:\/\//i.test(h)) h = 'http://' + h;
-  return h.replace(/\/+$/, '');
+  h = h.replace(/\/+$/, '');
+  try {
+    const u = new URL(h);
+    if (u.pathname !== '/' || u.search || u.hash) {
+      const base = `${u.protocol}//${u.host}`;
+      if (warn) warn(`"ratgdoHost" must be the device address only; ignoring "${u.pathname}${u.search}${u.hash}" and using ${base}`);
+      return base;
+    }
+  } catch (e) { /* not parseable — keep as entered; requests will report "Invalid URL" */ }
+  return h;
 }
 
 function sleep(ms) {

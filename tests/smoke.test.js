@@ -201,6 +201,19 @@ function makeAccessory(config) {
   assert.ok(acc.getServices().length >= 2, 'accessory still exposes its services');
 }
 
+{
+  // ratgdoHost normalisation. No request is made for any of these.
+  const hostFor = (ratgdoHost) => {
+    const { acc, log } = makeAccessory({ ratgdoHost });
+    return { host: acc.ratgdoHost, warned: log.has('warn', /ratgdoHost/) };
+  };
+  assert.deepStrictEqual(hostFor('192.168.1.50'), { host: 'http://192.168.1.50', warned: false }, 'bare IP gets http://');
+  assert.deepStrictEqual(hostFor(' http://192.168.1.50/ '), { host: 'http://192.168.1.50', warned: false }, 'whitespace and trailing slash trimmed quietly');
+  assert.deepStrictEqual(hostFor('https://ratgdo.local:8443'), { host: 'https://ratgdo.local:8443', warned: false }, 'scheme and port kept');
+  assert.deepStrictEqual(hostFor('http://192.168.1.50/ui'), { host: 'http://192.168.1.50', warned: true }, 'subpath dropped with a warning');
+  assert.deepStrictEqual(hostFor('192.168.1.50:8080/settings/?tab=1#x'), { host: 'http://192.168.1.50:8080', warned: true }, 'path, query and fragment dropped with a warning');
+}
+
 // Async checks are collected here and awaited at the bottom of the file.
 const asyncTests = [];
 
