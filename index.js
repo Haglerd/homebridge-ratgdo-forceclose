@@ -704,9 +704,10 @@ class RatgdoForceCloseAccessory {
       let observedClosing = false;
       let closedAt = null;
       // A forceClose sent while the door is still opening only stops it
-      // (firmware v3.4.4-forceclose.108+: one press, no second press, door
-      // left Stopped). That is the firmware doing what it should, not a
-      // failed close, so it gets its own outcome below.
+      // (current firmware: one press, no second press, door left Stopped).
+      // That is the firmware doing what it should, not a failed close, so
+      // it gets its own outcome below. When the pre-flight read failed the
+      // starting state is taken from the first state seen instead.
       let wasOpening = startState === 'Opening';
       let stoppedOnly = false;
 
@@ -724,7 +725,7 @@ class RatgdoForceCloseAccessory {
           lastState = state;
           if (state === 'Closing') observedClosing = true;
           if (state === 'Closed') { closedAt = Date.now(); break; }
-          if (state === 'Opening' && !observedClosing) wasOpening = true;
+          if (state === 'Opening' && startState === 'unknown' && !observedClosing) wasOpening = true;
           if (state === 'Stopped' && wasOpening && !observedClosing) { stoppedOnly = true; break; }
         }
       }
@@ -813,10 +814,17 @@ class RatgdoForceCloseAccessory {
           ? 'The settings changed in Step 1 are being restored automatically.'
           : 'No settings were changed, so there is nothing to restore.';
         const waitedS = Math.round((CLOSE_START_BASE_MS + ttcSeconds * 1000) / 1000);
+        // An opener stops an opening door on a close request instead of
+        // reversing it. That is expected, not a lost close — but only if
+        // the door really is Stopped now: the pre-flight reading can be
+        // long out of date by this point (Step 1 may have rebooted ratgdo).
+        let stoppedWhileOpening = false;
         if (status && status.garageDoorState === 'Opening') {
-          // An opener stops an opening door on a close request instead of
-          // reversing it. Expected, not a lost close.
-          this.log.warn(`Door was still opening when the close was sent and did not start closing within ${waitedS}s — a close request on an opening door only stops it. Request close again to close it. ${restoreNote}`);
+          const now = await this.getStatusJson();
+          stoppedWhileOpening = !!now && now.garageDoorState === 'Stopped';
+        }
+        if (stoppedWhileOpening) {
+          this.log.warn(`Door was opening when this sequence began and is now Stopped, not closing (waited ${waitedS}s) — a close request on an opening door only stops it. Request close again to close it. ${restoreNote}`);
           return 'stopped';
         } else {
           this.log.error(`CRITICAL: door did not start closing within ${waitedS}s of the close POST (HTTP 200). The close was lost (likely a ratgdo firmware crash mid-close). ${restoreNote}`);
