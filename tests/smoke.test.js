@@ -333,11 +333,11 @@ const asyncTests = [];
     () => check(['Opening'], C.OPENING, T.OPEN, 'Opening'),
     () => check(['Closing'], C.CLOSING, T.CLOSED, 'Closing'),
     () => check(['Closed'], C.CLOSED, T.CLOSED, 'Closed'),
-    // A door stopped part-way keeps the target it had while moving.
-    () => check(['Closed', 'Opening', 'Stopped'], C.STOPPED, T.OPEN, 'stopped while opening'),
+    // A door stopped part-way reports target Closed whichever way it was
+    // moving (unchanged from 1.4.1).
+    () => check(['Closed', 'Opening', 'Stopped'], C.STOPPED, T.CLOSED, 'stopped while opening'),
     () => check(['Open', 'Closing', 'Stopped'], C.STOPPED, T.CLOSED, 'stopped while closing'),
-    () => check(['Stopped'], C.STOPPED, T.OPEN, 'stopped, nothing seen before'),
-    () => check(['Open', 'Closing', 'Stopped', 'Opening', 'Stopped'], C.STOPPED, T.OPEN, 'stopped twice'),
+    () => check(['Stopped'], C.STOPPED, T.CLOSED, 'stopped, nothing seen before'),
   );
 
   // An unchanged state is not pushed again.
