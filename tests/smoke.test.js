@@ -45,6 +45,10 @@ for (const [name, prop] of Object.entries(schema.schema.properties)) {
   assert.notStrictEqual(prop.required, true, `property ${name} does not use deprecated 'required: true' (use schema.required array instead)`);
 }
 
+// deviceDefaults is a closed set: a typo'd key must fail validation instead
+// of being dropped silently by the plugin's allowlist.
+assert.strictEqual(schema.schema.properties.deviceDefaults.additionalProperties, false, 'deviceDefaults rejects unknown keys');
+
 // ---------- 3. index.js parses ----------
 
 const indexPath = path.join(REPO_ROOT, 'index.js');
@@ -500,6 +504,18 @@ asyncTests.push(async () => {
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
+});
+
+// --- Managed device settings: schema keys and the plugin's allowlist agree ---
+asyncTests.push(async () => {
+  const schemaKeys = Object.keys(schema.schema.properties.deviceDefaults.properties);
+  const deviceDefaults = { TTCSeconds: 9 }; // typo'd key: must never be sent
+  for (const k of schemaKeys) deviceDefaults[k] = 1;
+  const { acc } = makeAccessory({ deviceDefaults });
+  const dev = attachFakeDevice(acc, { status: { garageDoorState: 'Closed' } });
+  await acc.pushManagedSettings();
+  assert.strictEqual(dev.posts.length, 1, 'managed settings go out in one POST');
+  assert.deepStrictEqual(Object.keys(dev.posts[0]).sort(), schemaKeys.slice().sort(), 'every schema deviceDefaults key is pushed, and nothing else');
 });
 
 // --- /setgdo POSTs carry an explicit timeout ---
