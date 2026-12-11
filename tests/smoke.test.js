@@ -603,9 +603,15 @@ asyncTests.push(async () => {
 
 // --- A close that does not start: what gets logged, what gets restored ---
 {
-  const runLegacyNoStart = async (doorState) => {
+  // afterClose: the door state the fake reports once the close POST lands.
+  const runLegacyNoStart = async (doorState, afterClose) => {
     const { acc, log } = makeAccessory({ useForceClose: false, postCloseSettleMs: 0 });
-    const dev = attachFakeDevice(acc, { status: { garageDoorState: doorState, obstFromStatus: false, TTCseconds: 5 } });
+    const dev = attachFakeDevice(acc, {
+      status: { garageDoorState: doorState, obstFromStatus: false, TTCseconds: 5 },
+      onSetGdo: (pairs, d) => {
+        if (pairs.garageDoorState === '0' && afterClose) d.status = Object.assign({}, d.status, { garageDoorState: afterClose });
+      },
+    });
     acc.verifyCloseStarted = async () => false;
     acc.waitForDoorClosed = async () => { throw new Error('must not wait for Closed when the close never started'); };
     await acc.runForceClose();
@@ -621,11 +627,20 @@ asyncTests.push(async () => {
     assert.deepStrictEqual(dev.posts[dev.posts.length - 1], restore, 'settings restored after the lost close');
   });
   asyncTests.push(async () => {
-    // Door was opening: the opener only stops it. Not a critical failure.
-    const { dev, log } = await runLegacyNoStart('Opening');
+    // Door was opening and the close left it Stopped: the opener only
+    // stops an opening door. Not a critical failure.
+    const { dev, log } = await runLegacyNoStart('Opening', 'Stopped');
     assert.ok(!log.has('error', /./), 'no error logged when an opening door was only stopped');
-    assert.ok(log.has('warn', /still opening.*only stops it/), 'explains that an opening door is only stopped');
+    assert.ok(log.has('warn', /now Stopped.*only stops it/), 'explains that an opening door is only stopped');
     assert.deepStrictEqual(dev.posts[dev.posts.length - 1], restore, 'settings still restored');
+  });
+  asyncTests.push(async () => {
+    // Door was opening at pre-flight but is fully Open by the time the
+    // close is lost: that is a real lost close and stays CRITICAL.
+    const { dev, log } = await runLegacyNoStart('Opening', 'Open');
+    assert.ok(log.has('error', /CRITICAL: door did not start closing/), 'lost close on a door that finished opening is CRITICAL');
+    assert.ok(!log.has('warn', /only stops it/), 'not explained away as a stop');
+    assert.deepStrictEqual(dev.posts[dev.posts.length - 1], restore, 'settings restored');
   });
 
   // forceClose mode on an opening door: firmware sends one press, door
@@ -642,6 +657,39 @@ asyncTests.push(async () => {
     assert.ok(!log.has('error', /./), 'stop-only outcome logs no error');
     assert.ok(log.has('warn', /only stopped it/), 'stop-only outcome is explained');
     assert.ok(Date.now() - t0 < 5000, 'monitoring ends once the door is Stopped');
+  });
+
+  // Same, but the pre-flight read fails: the starting state is taken from
+  // the first state the monitor sees.
+  asyncTests.push(async () => {
+    const { acc, log } = makeAccessory({});
+    attachFakeDevice(acc, {
+      status: null,
+      onSetGdo: (pairs, d) => {
+        d.status = { garageDoorState: 'Opening' };
+        setTimeout(() => { d.status = { garageDoorState: 'Stopped' }; }, 700);
+      },
+    });
+    await acc.runForceClose();
+    assert.ok(!log.has('error', /./), 'stop-only outcome without a pre-flight reading logs no error');
+    assert.ok(log.has('warn', /only stopped it/), 'stop-only outcome is still recognised');
+  });
+
+  // A door that started Stopped, went up and stopped again was NOT a
+  // stop-only request — the force-close failed and must say so.
+  asyncTests.push(async () => {
+    const { acc, log } = makeAccessory({});
+    acc.forceCloseMonitorWindowMs = () => 1600;
+    attachFakeDevice(acc, {
+      status: { garageDoorState: 'Stopped' },
+      onSetGdo: (pairs, d) => {
+        setTimeout(() => { d.status = { garageDoorState: 'Opening' }; }, 100);
+        setTimeout(() => { d.status = { garageDoorState: 'Stopped' }; }, 700);
+      },
+    });
+    await acc.runForceClose();
+    assert.ok(log.has('error', /Force-close: FAILED/), 'a stopped door that never closes is a failure');
+    assert.ok(!log.has('warn', /only stopped it/), 'not reported as a stop-only request');
   });
 }
 
