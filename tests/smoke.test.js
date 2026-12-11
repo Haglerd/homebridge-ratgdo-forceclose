@@ -93,6 +93,18 @@ for (const name of Object.keys(schema.schema.properties)) {
   );
 }
 
+// forceCloseHoldMs is only meaningful in forceClose mode; its layout entry
+// is hidden when useForceClose is turned off (unset counts as on).
+{
+  const modeItems = schema.layout.find((f) => (f.items || []).includes('useForceClose')).items;
+  const hold = modeItems.find((i) => i && i.key === 'forceCloseHoldMs');
+  assert.ok(hold && hold.condition && typeof hold.condition.functionBody === 'string', 'forceCloseHoldMs layout entry carries a condition');
+  const visible = new Function('model', hold.condition.functionBody);
+  assert.strictEqual(visible({}), true, 'hold shown when useForceClose is unset (default on)');
+  assert.strictEqual(visible({ useForceClose: true }), true, 'hold shown when useForceClose is on');
+  assert.strictEqual(visible({ useForceClose: false }), false, 'hold hidden when useForceClose is off');
+}
+
 // ---------- 3. index.js parses ----------
 
 const indexPath = path.join(REPO_ROOT, 'index.js');

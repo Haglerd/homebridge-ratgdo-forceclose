@@ -228,7 +228,17 @@
       "type": "fieldset",
       "title": "Mode (recommended defaults)",
       "expandable": false,
-      "items": ["useForceClose", "forceCloseHoldMs", "presentAsGarageDoor", "cooldownMs"]
+      "items": [
+        "useForceClose",
+        {
+          "key": "forceCloseHoldMs",
+          "condition": {
+            "functionBody": "return model.useForceClose !== false;"
+          }
+        },
+        "presentAsGarageDoor",
+        "cooldownMs"
+      ]
     },
     {
       "type": "fieldset",
