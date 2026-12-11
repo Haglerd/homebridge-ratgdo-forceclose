@@ -56,6 +56,43 @@ assert.strictEqual(schema.schema.properties.ratgdoHost.format, undefined, 'ratgd
 // of being dropped silently by the plugin's allowlist.
 assert.strictEqual(schema.schema.properties.deviceDefaults.additionalProperties, false, 'deviceDefaults rejects unknown keys');
 
+// Every field named in the layout must exist in the schema — a misspelled
+// layout item renders as a missing field in the Homebridge UI and nothing
+// else would notice. Items are either "name" / "parent.child" strings or
+// objects with a "key"; containers nest further items.
+function layoutKeys(items, out = []) {
+  for (const item of items || []) {
+    if (typeof item === 'string') out.push(item);
+    else if (item && typeof item === 'object') {
+      if (typeof item.key === 'string') out.push(item.key);
+      layoutKeys(item.items, out);
+    }
+  }
+  return out;
+}
+function schemaHasPath(dotPath) {
+  let node = schema.schema;
+  for (const part of dotPath.split('.')) {
+    node = node && node.properties && node.properties[part];
+    if (!node) return false;
+  }
+  return true;
+}
+assert.ok(Array.isArray(schema.layout), 'schema.layout is an array');
+const laidOut = layoutKeys(schema.layout);
+assert.ok(laidOut.length >= 20, 'layout lists the config fields');
+for (const key of laidOut) {
+  assert.ok(schemaHasPath(key), `layout item "${key}" matches a schema property`);
+}
+assert.strictEqual(new Set(laidOut).size, laidOut.length, 'no field appears twice in the layout');
+// And the other way round: every top-level property is reachable in the UI.
+for (const name of Object.keys(schema.schema.properties)) {
+  assert.ok(
+    laidOut.some((key) => key === name || key.startsWith(name + '.')),
+    `schema property "${name}" appears in the layout`
+  );
+}
+
 // ---------- 3. index.js parses ----------
 
 const indexPath = path.join(REPO_ROOT, 'index.js');
