@@ -186,9 +186,6 @@ class RatgdoForceCloseAccessory {
     // GarageDoorOpener service's CurrentDoorState getter and to decide
     // whether to skip the force-close (already Closed).
     this.lastDoorState = null;
-    // Last TargetDoorState derived from an observed door state. A door
-    // that stops part-way keeps this value (see targetForDoorState).
-    this.lastTargetState = null;
 
     if (this.presentAsGarageDoor) {
       this.garageDoorService = new Service.GarageDoorOpener(this.name);
@@ -551,20 +548,15 @@ class RatgdoForceCloseAccessory {
 
   // TargetDoorState tracks the direction the door is heading: Open/Opening
   // → OPEN, Closed/Closing → CLOSED. iOS uses it for the slider position.
-  // A door Stopped part-way is not heading anywhere, so it keeps the target
-  // derived from the last moving/resting state seen before it stopped: a
-  // door stopped while opening stays "target Open" (the next tap asks for
-  // Closed), one stopped while closing stays "target Closed" (the next tap
-  // asks for Open). With no earlier state to go on, a stopped door counts
-  // as OPEN — it is not shut. Unknown / not-yet-polled states are OPEN too,
-  // matching mapDoorStateToHK.
+  // A door Stopped part-way reports target CLOSED, as it always has (so the
+  // next tap on the tile asks for Open). Unknown / not-yet-polled states
+  // are OPEN, matching mapDoorStateToHK.
   targetForDoorState(state) {
     switch (state) {
       case 'Closed':
       case 'Closing':
-        return Characteristic.TargetDoorState.CLOSED;
       case 'Stopped':
-        return this.lastTargetState !== null ? this.lastTargetState : Characteristic.TargetDoorState.OPEN;
+        return Characteristic.TargetDoorState.CLOSED;
       default:
         return Characteristic.TargetDoorState.OPEN;
     }
@@ -580,7 +572,6 @@ class RatgdoForceCloseAccessory {
     const hkCur = mapDoorStateToHK(state);
     try { this.garageDoorService.updateCharacteristic(Characteristic.CurrentDoorState, hkCur); } catch (e) { /* ignore */ }
     const hkTgt = this.targetForDoorState(state);
-    this.lastTargetState = hkTgt;
     try { this.garageDoorService.updateCharacteristic(Characteristic.TargetDoorState, hkTgt); } catch (e) { /* ignore */ }
   }
 
