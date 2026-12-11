@@ -28,6 +28,17 @@ assert.doesNotMatch(pkg.engines.homebridge, /\d-[0-9A-Za-z]/, 'engines.homebridg
 for (const range of pkg.engines.node.split('||')) {
   assert.match(range.trim(), /^\^\d+\.\d+\.\d+$/, `engines.node entry "${range.trim()}" is a caret range on a full version`);
 }
+// Without a "files" allowlist npm publishes the whole repo (dev tooling,
+// tests, queue notes). Everything listed must exist, and the runtime files
+// must be listed.
+assert.ok(Array.isArray(pkg.files) && pkg.files.length > 0, 'package.json has a files allowlist');
+for (const f of pkg.files) {
+  assert.ok(fs.existsSync(path.join(REPO_ROOT, f)), `files entry "${f}" exists`);
+  assert.doesNotMatch(f, /^(\.claude|\.github|tests|QUEUE|CLAUDE)/, `files entry "${f}" is not dev tooling`);
+}
+for (const f of ['index.js', 'config.schema.json']) {
+  assert.ok(pkg.files.includes(f), `files allowlist includes ${f}`);
+}
 assert.ok(pkg.main, 'main entry present');
 assert.strictEqual(pkg.main, 'index.js', 'main entry is index.js');
 
