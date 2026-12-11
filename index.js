@@ -7,6 +7,22 @@ const { URL } = require('url');
 const PLUGIN_NAME = 'homebridge-ratgdo-forceclose';
 const ACCESSORY_NAME = 'RatgdoForceClose';
 
+// How long after a close request the door may take to report Closing when
+// nothing delays it (the opener reacts ~1–2s after a press; the rest is
+// margin for slow status reads).
+const CLOSE_START_BASE_MS = 10000;
+// Largest time-to-close warning delay ratgdo accepts (TTCseconds, 0–30).
+// Assumed when the device's current value could not be read.
+const MAX_TTC_SECONDS = 30;
+// forceClose timing, firmware side: press held forceCloseHoldMs, release,
+// this gap, second press held forceCloseHoldMs.
+const FORCE_CLOSE_GAP_MS = 1500;
+// Full door travel (~12s) plus margin, counted from the moment it starts.
+const DOOR_TRAVEL_ALLOWANCE_MS = 17000;
+// Floor for the force-close monitoring window (the value used before the
+// window was derived from forceCloseHoldMs).
+const FORCE_CLOSE_MONITOR_MIN_MS = 30000;
+
 let Service, Characteristic;
 
 module.exports = (api) => {
@@ -658,7 +674,7 @@ class RatgdoForceCloseAccessory {
       // motor's first response usually shows up at ~T+10s (after press 2 +
       // its own TTC); door physically Closed around T+22s.
       const POLL_INTERVAL_MS = 500;
-      const MAX_WAIT_MS = 30000; // covers worst-case full 2-press + close
+      const MAX_WAIT_MS = this.forceCloseMonitorWindowMs();
       const SETTLE_AFTER_CLOSED_MS = 1000;
       let lastState = startState;
       let observedClosing = false;
@@ -737,7 +753,17 @@ class RatgdoForceCloseAccessory {
       // the HTTP request landed; the firmware can crash mid-sequence
       // without the door ever moving. With TTC bundled to 0 this should
       // confirm in <2s instead of ~8s.
-      const closeStarted = await this.verifyCloseStarted();
+      //
+      // The window has to outlast the device's time-to-close warning: the
+      // door only starts moving once TTCseconds has run. That delay is 0
+      // only when this run actually flashed TTCseconds=0 in Step 1;
+      // otherwise the device's own value applies (up to 30s), and when it
+      // could not be read the maximum is assumed.
+      const ttcZeroedThisRun = flashApplied && willBundleTtc;
+      const ttcSeconds = ttcZeroedThisRun
+        ? 0
+        : (originalTtc !== null ? Math.min(Math.max(originalTtc, 0), MAX_TTC_SECONDS) : MAX_TTC_SECONDS);
+      const closeStarted = await this.verifyCloseStarted(CLOSE_START_BASE_MS + ttcSeconds * 1000);
       if (!closeStarted) {
         this.log.error(`CRITICAL: door state never transitioned to Closing after POST 200. Close was lost (likely ratgdo firmware crash mid-close). Skipping Step 3 to avoid leaving in inconsistent state — restore manually if needed.`);
         return;
@@ -811,15 +837,26 @@ class RatgdoForceCloseAccessory {
     return false;
   }
 
+  // How long the useForceClose path watches the door after its POST. The
+  // firmware's two presses each last forceCloseHoldMs with a 1.5s gap, the
+  // door can take ~2s to report Closing after the second press, and then
+  // needs its full travel time. 30s covers the default 3.5s hold; longer
+  // holds (up to 10s) need more, or the door would still be moving when
+  // the window ends.
+  forceCloseMonitorWindowMs() {
+    const sequenceMs = 2 * this.forceCloseHoldMs + FORCE_CLOSE_GAP_MS + 2000;
+    return Math.max(FORCE_CLOSE_MONITOR_MIN_MS, sequenceMs + DOOR_TRAVEL_ALLOWANCE_MS);
+  }
+
   // After Step 2 (close POST), verify the door actually starts closing by
   // polling garageDoorState for the Open → Closing/Closed transition.
   // ratgdo's 200 OK only confirms the HTTP request was received; the actual
-  // close happens later (5s TTC + close cycle), and the firmware can crash
-  // between those two events without the door ever moving. Returns true if
-  // we observed the transition, false if it never happened in the window.
-  async verifyCloseStarted() {
+  // close happens later (TTC warning + close cycle), and the firmware can
+  // crash between those two events without the door ever moving. Returns
+  // true if we observed the transition, false if it never happened within
+  // maxWaitMs (the caller adds the TTC delay in effect for this run).
+  async verifyCloseStarted(maxWaitMs = CLOSE_START_BASE_MS) {
     const start = Date.now();
-    const maxWaitMs = 10000;
     const probeIntervalMs = 500;
     while (Date.now() - start < maxWaitMs) {
       try {
