@@ -1029,8 +1029,8 @@ class RatgdoForceCloseAccessory {
 
         if (state && validStates.includes(state)) {
           const total = Date.now() - start;
-          const commsLag = httpUpAt !== null ? (Date.now() - httpUpAt) : 0;
           if (httpUpAt !== null) {
+            const commsLag = Date.now() - httpUpAt;
             this.log.info(`  → ratgdo fully ready (door=${state}) after ${total}ms (HTTP-up at ${httpUpAt - start}ms, GDO-comms +${commsLag}ms)`);
           } else if (attempts > 1) {
             this.log.info(`  → ratgdo ready (door=${state}) after ${attempts} probes (${total}ms)`);
