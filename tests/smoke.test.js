@@ -360,6 +360,69 @@ asyncTests.push(async () => {
   }
 });
 
+// --- handleOnSet: "sequence complete" only after a confirmed close ---
+{
+  const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+  const fire = async (deviceOpts, config) => {
+    const { acc, log } = makeAccessory(config || {});
+    const dev = attachFakeDevice(acc, deviceOpts);
+    await acc.handleOnSet(true);
+    assert.strictEqual(acc.busy, true, 'busy while the sequence runs');
+    while (acc.busy) await sleepMs(25);
+    return { acc, log, dev };
+  };
+  const COMPLETE = /Force close sequence complete/;
+
+  asyncTests.push(async () => {
+    const { log } = await fire({
+      status: { garageDoorState: 'Open' },
+      onSetGdo: (pairs, d) => { setTimeout(() => { d.status = { garageDoorState: 'Closed' }; }, 100); },
+    });
+    assert.ok(log.has('info', COMPLETE), 'confirmed close logs completion');
+  });
+  asyncTests.push(async () => {
+    // POST rejected by the device.
+    const { log, dev } = await fire({
+      status: { garageDoorState: 'Open' },
+      onSetGdo: () => { throw new Error('HTTP 403 from fake'); },
+    });
+    assert.ok(log.has('error', /Force-close: POST failed/), 'POST failure is logged');
+    assert.ok(!log.has('info', COMPLETE), 'no completion line after a failed POST');
+    assert.strictEqual(dev.posts.length, 1, 'failed forceClose POST is not retried');
+  });
+  asyncTests.push(async () => {
+    const { log, dev } = await fire({ status: { garageDoorState: 'Closed' } });
+    assert.ok(!log.has('info', COMPLETE), 'no completion line when nothing was done');
+    assert.strictEqual(dev.posts.length, 0);
+  });
+  asyncTests.push(async () => {
+    // Opening door: stop-only, not a completed close.
+    const { log } = await fire({
+      status: { garageDoorState: 'Opening' },
+      onSetGdo: (pairs, d) => { d.status = { garageDoorState: 'Stopped' }; },
+    });
+    assert.ok(!log.has('info', COMPLETE), 'no completion line when the door was only stopped');
+  });
+  asyncTests.push(async () => {
+    // Legacy path, close never starts.
+    const { acc, log } = makeAccessory({ useForceClose: false, postCloseSettleMs: 0 });
+    attachFakeDevice(acc, { status: { garageDoorState: 'Open', obstFromStatus: false, TTCseconds: 0 } });
+    acc.verifyCloseStarted = async () => false;
+    await acc.handleOnSet(true);
+    while (acc.busy) await sleepMs(25);
+    assert.ok(log.has('error', /CRITICAL/) && !log.has('info', COMPLETE), 'legacy lost close: error only, no completion line');
+  });
+
+  // Second trigger while busy / inside the cooldown is ignored.
+  asyncTests.push(async () => {
+    const { acc, log, dev } = await fire({ status: { garageDoorState: 'Closed' } });
+    await acc.handleOnSet(true);
+    assert.ok(log.has('warn', /Cooldown active/), 'trigger inside the cooldown is ignored');
+    assert.strictEqual(acc.busy, false);
+    assert.strictEqual(dev.posts.length, 0);
+  });
+}
+
 // --- /setgdo POSTs carry an explicit timeout ---
 asyncTests.push(async () => {
   const { acc } = makeAccessory({});
@@ -437,6 +500,7 @@ Promise.all(asyncTests.map((t) => t())).then(() => {
     'close-start windows',
     'close-not-started reporting',
     'force-close door tile updates',
+    'completion logging',
   ].join(', '), ')');
 }).catch((err) => {
   console.error(err);
