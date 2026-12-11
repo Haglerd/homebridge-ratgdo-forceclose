@@ -507,7 +507,12 @@ class RatgdoForceCloseAccessory {
   // a flash-write recovery window). Backs off 2x on transient errors so we
   // don't pile load on ratgdo when it's already struggling.
   startStatusPolling() {
-    this.log.info(`Starting status polling every ${this.statusPollIntervalMs}ms for sensors`);
+    const polledFor = [
+      this.presentAsGarageDoor && 'door tile',
+      this.enableObstructionSensor && 'obstruction sensor',
+      this.enableMotionSensor && 'motion sensor',
+    ].filter(Boolean).join(', ');
+    this.log.info(`Starting status polling every ${this.statusPollIntervalMs}ms for: ${polledFor}`);
 
     const tick = async () => {
       if (this.busy || this.rebootBusy || this.reconnectHKBusy) {
@@ -515,7 +520,7 @@ class RatgdoForceCloseAccessory {
         return;
       }
       try {
-        const status = await this.getStatusJson();
+        const status = await this.getStatusJson('status poll');
         if (status) this.applyStatusToSensors(status);
         this.scheduleNextPoll(this.statusPollIntervalMs);
       } catch (err) {
@@ -637,7 +642,7 @@ class RatgdoForceCloseAccessory {
     // Pre-flight always runs (used by both modes for the early-exit on
     // already-Closed). useForceClose mode then takes a much shorter path
     // that skips the obstFromStatus/TTC dance entirely.
-    const status = await this.getStatusJson();
+    const status = await this.getStatusJson('pre-flight');
     if (status) {
       const ttcLog = (typeof status.TTCseconds === 'number') ? `, TTCseconds=${status.TTCseconds}` : '';
       // The obstruction-source setting only matters to the legacy path;
@@ -705,7 +710,7 @@ class RatgdoForceCloseAccessory {
 
       while (Date.now() - t0 < MAX_WAIT_MS) {
         await sleep(POLL_INTERVAL_MS);
-        const s = await this.getStatusJson();
+        const s = await this.getStatusJson('force-close monitoring');
         if (!s) continue;
         const state = s.garageDoorState;
         // Keep the HomeKit door tile live (Closing → Closed) during the
@@ -812,7 +817,7 @@ class RatgdoForceCloseAccessory {
         // long out of date by this point (Step 1 may have rebooted ratgdo).
         let stoppedWhileOpening = false;
         if (status && status.garageDoorState === 'Opening') {
-          const now = await this.getStatusJson();
+          const now = await this.getStatusJson('close-start check');
           stoppedWhileOpening = !!now && now.garageDoorState === 'Stopped';
         }
         if (stoppedWhileOpening) {
@@ -878,7 +883,7 @@ class RatgdoForceCloseAccessory {
     let lastLoggedState = null;
     while (Date.now() < deadline) {
       try {
-        const status = await this.getStatusJson();
+        const status = await this.getStatusJson('waiting for Closed');
         if (status && status.garageDoorState !== lastLoggedState) {
           lastLoggedState = status.garageDoorState;
           this.log.info(`  → ${Math.floor((Date.now() - start) / 1000)}s: door=${status.garageDoorState}`);
@@ -916,7 +921,7 @@ class RatgdoForceCloseAccessory {
     const probeIntervalMs = 500;
     while (Date.now() - start < maxWaitMs) {
       try {
-        const status = await this.getStatusJson();
+        const status = await this.getStatusJson('close-start check');
         if (!status) {
           await sleep(probeIntervalMs);
           continue;
@@ -932,9 +937,11 @@ class RatgdoForceCloseAccessory {
   }
 
   // Read ratgdo's /status.json. Used by the pre-flight check to decide
-  // which steps of the force-close sequence to skip. Returns null on
-  // failure — caller proceeds with the full sequence as a fallback.
-  async getStatusJson() {
+  // which steps of the force-close sequence to skip, by the status poll
+  // and by the monitoring loops. Returns null on failure (the pre-flight
+  // caller then proceeds with the full sequence as a fallback). `context`
+  // names the caller in the failure log.
+  async getStatusJson(context = 'status read') {
     try {
       const res = await this.httpRequestWithAuth(`${this.ratgdoHost}/status.json`, {
         method: 'GET',
@@ -943,7 +950,11 @@ class RatgdoForceCloseAccessory {
       });
       return JSON.parse(res.body);
     } catch (err) {
-      this.log.warn(`Pre-flight status read failed (${err.code || err.message}); proceeding with full sequence`);
+      if (context === 'pre-flight') {
+        this.log.warn(`Pre-flight status read failed (${err.code || err.message}); proceeding with full sequence`);
+      } else {
+        this.log.warn(`Status read failed during ${context} (${err.code || err.message})`);
+      }
       return null;
     }
   }
