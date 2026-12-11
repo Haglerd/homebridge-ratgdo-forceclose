@@ -999,7 +999,11 @@ class RatgdoForceCloseAccessory {
   // GDO-comms task isn't running yet. We have to wait for a valid door
   // state before sending Step 2 — otherwise Step 2 disappears into a void.
   //
-  // Returns true once HTTP + GDO comms are both up, false on timeout.
+  // Resolves once HTTP + GDO comms are both up, or when interStepMaxWaitMs
+  // runs out. A timeout is logged here and deliberately not reported to the
+  // caller: both callers go on to send their POST either way (best effort —
+  // the close is then checked by verifyCloseStarted, and a restore must be
+  // attempted regardless), so there is no return value to act on.
   async waitForRatgdoReady() {
     const start = Date.now();
     const deadline = start + this.interStepMaxWaitMs;
@@ -1031,7 +1035,7 @@ class RatgdoForceCloseAccessory {
           } else if (attempts > 1) {
             this.log.info(`  → ratgdo ready (door=${state}) after ${attempts} probes (${total}ms)`);
           }
-          return true;
+          return;
         }
 
         if (httpUpAt === null) httpUpAt = Date.now();
@@ -1046,7 +1050,6 @@ class RatgdoForceCloseAccessory {
     }
 
     this.log.warn(`ratgdo not fully ready after ${this.interStepMaxWaitMs}ms (${attempts} probes); proceeding anyway — close may be lost`);
-    return false;
   }
 
   // Handles digest auth in case ratgdo's "Require Password" is enabled.
