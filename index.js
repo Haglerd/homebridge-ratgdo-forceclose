@@ -679,6 +679,12 @@ class RatgdoForceCloseAccessory {
       let lastState = startState;
       let observedClosing = false;
       let closedAt = null;
+      // A forceClose sent while the door is still opening only stops it
+      // (firmware v3.4.4-forceclose.108+: one press, no second press, door
+      // left Stopped). That is the firmware doing what it should, not a
+      // failed close, so it gets its own outcome below.
+      let wasOpening = startState === 'Opening';
+      let stoppedOnly = false;
 
       while (Date.now() - t0 < MAX_WAIT_MS) {
         await sleep(POLL_INTERVAL_MS);
@@ -691,6 +697,8 @@ class RatgdoForceCloseAccessory {
           lastState = state;
           if (state === 'Closing') observedClosing = true;
           if (state === 'Closed') { closedAt = Date.now(); break; }
+          if (state === 'Opening' && !observedClosing) wasOpening = true;
+          if (state === 'Stopped' && wasOpening && !observedClosing) { stoppedOnly = true; break; }
         }
       }
 
@@ -698,6 +706,8 @@ class RatgdoForceCloseAccessory {
       if (closedAt) {
         await sleep(SETTLE_AFTER_CLOSED_MS);
         this.log.info(`Force-close: SUCCESS — door Closed after ${totalS}s${observedClosing ? '' : ' (no Closing state observed; door may have closed quickly)'}`);
+      } else if (stoppedOnly) {
+        this.log.warn(`Force-close: the door was still opening, so the firmware only stopped it (door=Stopped after ${totalS}s) — a close request on an opening door does not close it. Request close again to close it.`);
       } else if (observedClosing) {
         this.log.warn(`Force-close: door reached Closing but not yet Closed within ${totalS}s. May still be in motion — check ratgdo state directly.`);
       } else {
@@ -765,7 +775,19 @@ class RatgdoForceCloseAccessory {
         : (originalTtc !== null ? Math.min(Math.max(originalTtc, 0), MAX_TTC_SECONDS) : MAX_TTC_SECONDS);
       const closeStarted = await this.verifyCloseStarted(CLOSE_START_BASE_MS + ttcSeconds * 1000);
       if (!closeStarted) {
-        this.log.error(`CRITICAL: door state never transitioned to Closing after POST 200. Close was lost (likely ratgdo firmware crash mid-close). Skipping Step 3 to avoid leaving in inconsistent state — restore manually if needed.`);
+        // Returning here runs the finally block below, which puts back
+        // whatever Step 1 changed — nothing for the user to restore by hand.
+        const restoreNote = flashApplied
+          ? 'The settings changed in Step 1 are being restored automatically.'
+          : 'No settings were changed, so there is nothing to restore.';
+        const waitedS = Math.round((CLOSE_START_BASE_MS + ttcSeconds * 1000) / 1000);
+        if (status && status.garageDoorState === 'Opening') {
+          // An opener stops an opening door on a close request instead of
+          // reversing it. Expected, not a lost close.
+          this.log.warn(`Door was still opening when the close was sent and did not start closing within ${waitedS}s — a close request on an opening door only stops it. Request close again to close it. ${restoreNote}`);
+        } else {
+          this.log.error(`CRITICAL: door did not start closing within ${waitedS}s of the close POST (HTTP 200). The close was lost (likely a ratgdo firmware crash mid-close). ${restoreNote}`);
+        }
         return;
       }
 

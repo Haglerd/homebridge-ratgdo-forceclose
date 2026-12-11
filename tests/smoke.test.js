@@ -323,6 +323,50 @@ function attachFakeDevice(acc, { status, onSetGdo }) {
   });
 }
 
+// --- A close that does not start: what gets logged, what gets restored ---
+{
+  const runLegacyNoStart = async (doorState) => {
+    const { acc, log } = makeAccessory({ useForceClose: false, postCloseSettleMs: 0 });
+    const dev = attachFakeDevice(acc, { status: { garageDoorState: doorState, obstFromStatus: false, TTCseconds: 5 } });
+    acc.verifyCloseStarted = async () => false;
+    acc.waitForDoorClosed = async () => { throw new Error('must not wait for Closed when the close never started'); };
+    await acc.runForceClose();
+    return { dev, log };
+  };
+  const restore = { obstFromStatus: 'false', TTCseconds: '5' };
+
+  asyncTests.push(async () => {
+    const { dev, log } = await runLegacyNoStart('Open');
+    assert.ok(log.has('error', /CRITICAL: door did not start closing/), 'lost close on an open door is CRITICAL');
+    assert.ok(log.has('error', /restored automatically/), 'CRITICAL log says the restore is automatic');
+    assert.ok(!log.has('error', /manual/i), 'no advice to restore manually');
+    assert.deepStrictEqual(dev.posts[dev.posts.length - 1], restore, 'settings restored after the lost close');
+  });
+  asyncTests.push(async () => {
+    // Door was opening: the opener only stops it. Not a critical failure.
+    const { dev, log } = await runLegacyNoStart('Opening');
+    assert.ok(!log.has('error', /./), 'no error logged when an opening door was only stopped');
+    assert.ok(log.has('warn', /still opening.*only stops it/), 'explains that an opening door is only stopped');
+    assert.deepStrictEqual(dev.posts[dev.posts.length - 1], restore, 'settings still restored');
+  });
+
+  // forceClose mode on an opening door: firmware sends one press, door
+  // ends up Stopped. The plugin reports that and stops monitoring.
+  asyncTests.push(async () => {
+    const { acc, log } = makeAccessory({});
+    const dev = attachFakeDevice(acc, {
+      status: { garageDoorState: 'Opening' },
+      onSetGdo: (pairs, d) => { if (pairs.forceClose) setTimeout(() => { d.status = { garageDoorState: 'Stopped' }; }, 100); },
+    });
+    const t0 = Date.now();
+    await acc.runForceClose();
+    assert.deepStrictEqual(dev.posts, [{ forceClose: '3500' }], 'exactly one forceClose POST, no retry from the plugin');
+    assert.ok(!log.has('error', /./), 'stop-only outcome logs no error');
+    assert.ok(log.has('warn', /only stopped it/), 'stop-only outcome is explained');
+    assert.ok(Date.now() - t0 < 5000, 'monitoring ends once the door is Stopped');
+  });
+}
+
 // --- forceClose path: monitoring window scales with the hold time ---
 {
   const windowFor = (holdMs) => makeAccessory({ forceCloseHoldMs: holdMs }).acc.forceCloseMonitorWindowMs();
@@ -342,6 +386,7 @@ Promise.all(asyncTests.map((t) => t())).then(() => {
     'accessory construction',
     'door state mapping',
     'close-start windows',
+    'close-not-started reporting',
   ].join(', '), ')');
 }).catch((err) => {
   console.error(err);
