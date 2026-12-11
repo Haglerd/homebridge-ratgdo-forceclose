@@ -1194,7 +1194,6 @@ function isTransientConnectionError(err) {
 }
 
 function formatVal(v) {
-  if (typeof v === 'boolean') return v ? 'true' : 'false';
   return String(v);
 }
 
