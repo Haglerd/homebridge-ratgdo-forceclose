@@ -11,6 +11,10 @@ const ACCESSORY_NAME = 'RatgdoForceClose';
 // also for forceClose, whose button hold runs after the reply — so this
 // does not need to scale with forceCloseHoldMs.
 const SETGDO_POST_TIMEOUT_MS = 5000;
+// How often waitForRatgdoReady probes /status.json while ratgdo comes back
+// from a flash-write reboot. Faster than the 500ms door-state polls: it is
+// waiting for the device to answer at all, not for the door to move.
+const READY_PROBE_INTERVAL_MS = 250;
 // How long after a close request the door may take to report Closing when
 // nothing delays it (the opener reacts ~1–2s after a press; the rest is
 // margin for slow status reads).
@@ -1006,7 +1010,6 @@ class RatgdoForceCloseAccessory {
   async waitForRatgdoReady() {
     const start = Date.now();
     const deadline = start + this.interStepMaxWaitMs;
-    const pollIntervalMs = 250;
     const validStates = ['Open', 'Closed', 'Opening', 'Closing', 'Stopped'];
     let attempts = 0;
     let httpUpAt = null;
@@ -1045,7 +1048,7 @@ class RatgdoForceCloseAccessory {
       } catch (err) {
         if (!isTransientConnectionError(err)) throw err;
       }
-      await sleep(pollIntervalMs);
+      await sleep(READY_PROBE_INTERVAL_MS);
     }
 
     this.log.warn(`ratgdo not fully ready after ${this.interStepMaxWaitMs}ms (${attempts} probes); proceeding anyway — close may be lost`);
