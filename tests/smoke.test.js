@@ -201,11 +201,54 @@ function makeAccessory(config) {
   assert.ok(acc.getServices().length >= 2, 'accessory still exposes its services');
 }
 
-// ---------- 7. Behaviour (async, offline) ----------
+// Async checks are collected here and awaited at the bottom of the file.
+const asyncTests = [];
+
+// ---------- 7. Door state → HomeKit mapping ----------
+
+{
+  const C = fakeCharacteristic.CurrentDoorState;
+  const T = fakeCharacteristic.TargetDoorState;
+  const feed = (states) => {
+    const { acc } = makeAccessory({});
+    const door = acc.getServices()[1];
+    for (const s of states) acc.applyStatusToSensors({ garageDoorState: s });
+    return { acc, door };
+  };
+  const check = async (states, wantCur, wantTgt, label) => {
+    const { door } = feed(states);
+    assert.strictEqual(door.lastUpdate(C), wantCur, `${label}: CurrentDoorState pushed`);
+    assert.strictEqual(door.lastUpdate(T), wantTgt, `${label}: TargetDoorState pushed`);
+    assert.strictEqual(await door.handlers.CurrentDoorState.onGet(), wantCur, `${label}: CurrentDoorState onGet`);
+    assert.strictEqual(await door.handlers.TargetDoorState.onGet(), wantTgt, `${label}: TargetDoorState onGet`);
+  };
+  asyncTests.push(
+    () => check(['Open'], C.OPEN, T.OPEN, 'Open'),
+    () => check(['Opening'], C.OPENING, T.OPEN, 'Opening'),
+    () => check(['Closing'], C.CLOSING, T.CLOSED, 'Closing'),
+    () => check(['Closed'], C.CLOSED, T.CLOSED, 'Closed'),
+    // A door stopped part-way keeps the target it had while moving.
+    () => check(['Closed', 'Opening', 'Stopped'], C.STOPPED, T.OPEN, 'stopped while opening'),
+    () => check(['Open', 'Closing', 'Stopped'], C.STOPPED, T.CLOSED, 'stopped while closing'),
+    () => check(['Stopped'], C.STOPPED, T.OPEN, 'stopped, nothing seen before'),
+    () => check(['Open', 'Closing', 'Stopped', 'Opening', 'Stopped'], C.STOPPED, T.OPEN, 'stopped twice'),
+  );
+
+  // An unchanged state is not pushed again.
+  const { door } = feed(['Open', 'Open', 'Open']);
+  assert.strictEqual(door.updates.filter(([n]) => n === 'CurrentDoorState').length, 1, 'repeated state pushed once');
+
+  // Before the first poll the tile reads Open / target Open.
+  const fresh = makeAccessory({}).acc.getServices()[1];
+  asyncTests.push(async () => {
+    assert.strictEqual(await fresh.handlers.CurrentDoorState.onGet(), C.OPEN, 'initial CurrentDoorState is OPEN');
+    assert.strictEqual(await fresh.handlers.TargetDoorState.onGet(), T.OPEN, 'initial TargetDoorState is OPEN');
+  });
+}
+
+// ---------- 8. Behaviour (async, offline) ----------
 // Each entry is an async function. They stub the accessory's HTTP methods,
 // so nothing here opens a socket.
-
-const asyncTests = [];
 
 Promise.all(asyncTests.map((t) => t())).then(() => {
   console.log('OK — all smoke tests passed (', [
@@ -215,6 +258,7 @@ Promise.all(asyncTests.map((t) => t())).then(() => {
     'FirmwareRevision wiring',
     'mock-API registration',
     'accessory construction',
+    'door state mapping',
   ].join(', '), ')');
 }).catch((err) => {
   console.error(err);
