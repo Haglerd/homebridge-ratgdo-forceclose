@@ -8,6 +8,7 @@ Homebridge plugin fork that adds a force-close switch to ratgdo accessories. For
 
 - **Plugin**: Node.js (TypeScript), runs inside Homebridge
 - **Tests**: smoke tests under `tests/`
+- **No private details in tracked files.** Hosts, logins, key names, LAN/Tailscale addresses, home-folder paths and email addresses go in the gitignored `.claude/pi.local` (`PI_SSH`, `PI_KEY`), never in a committed file, commit message, issue or PR. `tools/check-private-details.sh` runs in CI and before every publish, and the publish workflow fails if the package holds anything beyond the `files` list.
 - **Pi deploy target**: Homebridge runs on Raspberry Pi (host and key in the gitignored `.claude/pi.local`; use `./tools/pi-ssh.sh`)
 
 ## Working rules

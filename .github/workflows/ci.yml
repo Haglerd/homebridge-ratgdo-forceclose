@@ -54,6 +54,14 @@ jobs:
           console.log('homebridge-plugin keyword present ✓');
           "
 
+      - name: No private details in tracked files
+        run: bash tools/check-private-details.sh
+
+      - name: Package contains only the plugin files
+        run: |
+          npm pack --dry-run --json > /tmp/pack.json
+          node -e "const f=require('/tmp/pack.json')[0].files.map(x=>x.path);const bad=f.filter(p=>/^(\.claude|\.github|tests|docs|tools)\/|^(CLAUDE|QUEUE)\.md$/.test(p));if(bad.length||f.length>12){console.error('unexpected files in package:',bad,'count',f.length);process.exit(1)}console.log('package files:',f.join(', '))"
+
       - name: Smoke tests
         run: npm test
 
