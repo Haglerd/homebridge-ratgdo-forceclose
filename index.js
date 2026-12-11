@@ -6,6 +6,32 @@ const { URL } = require('url');
 
 const PLUGIN_NAME = 'homebridge-ratgdo-forceclose';
 const ACCESSORY_NAME = 'RatgdoForceClose';
+// Reported to HomeKit as the accessory's FirmwareRevision.
+const PLUGIN_VERSION = require('./package.json').version;
+
+// Response timeout for POST /setgdo. ratgdo answers /setgdo straight away —
+// also for forceClose, whose button hold runs after the reply — so this
+// does not need to scale with forceCloseHoldMs.
+const SETGDO_POST_TIMEOUT_MS = 5000;
+// How often waitForRatgdoReady probes /status.json while ratgdo comes back
+// from a flash-write reboot. Faster than the 500ms door-state polls: it is
+// waiting for the device to answer at all, not for the door to move.
+const READY_PROBE_INTERVAL_MS = 250;
+// How long after a close request the door may take to report Closing when
+// nothing delays it (the opener reacts ~1–2s after a press; the rest is
+// margin for slow status reads).
+const CLOSE_START_BASE_MS = 10000;
+// Largest time-to-close warning delay ratgdo accepts (TTCseconds, 0–30).
+// Assumed when the device's current value could not be read.
+const MAX_TTC_SECONDS = 30;
+// forceClose timing, firmware side: press held forceCloseHoldMs, release,
+// this gap, second press held forceCloseHoldMs.
+const FORCE_CLOSE_GAP_MS = 1500;
+// Full door travel (~12s) plus margin, counted from the moment it starts.
+const DOOR_TRAVEL_ALLOWANCE_MS = 17000;
+// Floor for the force-close monitoring window (the value used before the
+// window was derived from forceCloseHoldMs).
+const FORCE_CLOSE_MONITOR_MIN_MS = 30000;
 
 let Service, Characteristic;
 
@@ -23,7 +49,7 @@ class RatgdoForceCloseAccessory {
     this.name = this.config.name || 'Force Close Garage';
 
     // Required: ratgdo base URL
-    this.ratgdoHost = normalizeHost(this.config.ratgdoHost);
+    this.ratgdoHost = normalizeHost(this.config.ratgdoHost, (msg) => this.log.warn(msg));
 
     // Optional digest auth (only needed if you've enabled "Require Password" on ratgdo)
     this.username = this.config.username || null;
@@ -103,7 +129,7 @@ class RatgdoForceCloseAccessory {
     this.lastFiredAt = 0;
 
     // Digest auth nonce cache. After the first 401 challenge, we keep
-    // realm / nonce / qop / opaque / algorithm so subsequent requests
+    // realm / nonce / qop / opaque so subsequent requests
     // can send the Authorization header preemptively (with incrementing
     // nc) instead of doing the unauthed → 401 → authed dance every time.
     // Halves the request count to ratgdo on every force-close sequence,
@@ -154,7 +180,7 @@ class RatgdoForceCloseAccessory {
       .setCharacteristic(Characteristic.Manufacturer, 'DIY')
       .setCharacteristic(Characteristic.Model, 'Ratgdo Force Close')
       .setCharacteristic(Characteristic.SerialNumber, this.name.replace(/\s+/g, '-'))
-      .setCharacteristic(Characteristic.FirmwareRevision, require('./package.json').version);
+      .setCharacteristic(Characteristic.FirmwareRevision, PLUGIN_VERSION);
 
     // Last-known door state (driven by status poll) — used by the
     // GarageDoorOpener service's CurrentDoorState getter and to decide
@@ -169,12 +195,7 @@ class RatgdoForceCloseAccessory {
         .onGet(async () => mapDoorStateToHK(this.lastDoorState));
       this.garageDoorService
         .getCharacteristic(Characteristic.TargetDoorState)
-        .onGet(async () => {
-          const cur = mapDoorStateToHK(this.lastDoorState);
-          return (cur === Characteristic.CurrentDoorState.OPEN || cur === Characteristic.CurrentDoorState.OPENING)
-            ? Characteristic.TargetDoorState.OPEN
-            : Characteristic.TargetDoorState.CLOSED;
-        })
+        .onGet(async () => this.targetForDoorState(this.lastDoorState))
         .onSet(this.handleTargetDoorStateSet.bind(this));
       this.garageDoorService
         .getCharacteristic(Characteristic.ObstructionDetected)
@@ -325,8 +346,13 @@ class RatgdoForceCloseAccessory {
     this.busy = true;
     this.lastFiredAt = Date.now();
 
+    // runForceClose resolves for failures it has already logged (POST
+    // failed, door never moved, ...), so only announce completion when it
+    // reports that the door actually reached Closed.
     this.runForceClose()
-      .then(() => this.log.info('Force close sequence complete.'))
+      .then((outcome) => {
+        if (outcome === 'closed') this.log.info('Force close sequence complete.');
+      })
       .catch((err) => this.log.error('Force close error:', err.message))
       .finally(() => {
         this.busy = false;
@@ -520,25 +546,40 @@ class RatgdoForceCloseAccessory {
     }, delayMs);
   }
 
+  // TargetDoorState tracks the direction the door is heading: Open/Opening
+  // → OPEN, Closed/Closing → CLOSED. iOS uses it for the slider position.
+  // A door Stopped part-way reports target CLOSED, as it always has (so the
+  // next tap on the tile asks for Open). Unknown / not-yet-polled states
+  // are OPEN, matching mapDoorStateToHK.
+  targetForDoorState(state) {
+    switch (state) {
+      case 'Closed':
+      case 'Closing':
+      case 'Stopped':
+        return Characteristic.TargetDoorState.CLOSED;
+      default:
+        return Characteristic.TargetDoorState.OPEN;
+    }
+  }
+
+  // Push a newly observed garageDoorState string to the GarageDoorOpener
+  // tile. No-op when there is no tile or the state has not changed.
+  applyDoorState(state) {
+    if (!this.garageDoorService || typeof state !== 'string') return;
+    if (this.lastDoorState === state) return;
+    this.log.info(`Door state observed: ${this.lastDoorState || '(initial)'} → ${state}`);
+    this.lastDoorState = state;
+    const hkCur = mapDoorStateToHK(state);
+    try { this.garageDoorService.updateCharacteristic(Characteristic.CurrentDoorState, hkCur); } catch (e) { /* ignore */ }
+    const hkTgt = this.targetForDoorState(state);
+    try { this.garageDoorService.updateCharacteristic(Characteristic.TargetDoorState, hkTgt); } catch (e) { /* ignore */ }
+  }
+
   applyStatusToSensors(status) {
     // v1.2.2: drive the GarageDoorOpener tile from polled status. iOS Home
     // shows Open/Closed/Opening/Closing on the tile in real time as the
     // door physically moves — no manual refresh needed.
-    if (this.garageDoorService && typeof status.garageDoorState === 'string') {
-      if (this.lastDoorState !== status.garageDoorState) {
-        this.log.info(`Door state observed: ${this.lastDoorState || '(initial)'} → ${status.garageDoorState}`);
-        this.lastDoorState = status.garageDoorState;
-        const hkCur = mapDoorStateToHK(status.garageDoorState);
-        try { this.garageDoorService.updateCharacteristic(Characteristic.CurrentDoorState, hkCur); } catch (e) { /* ignore */ }
-        // TargetDoorState should track the direction we're heading. If
-        // door is Open/Opening, target is Open; if Closed/Closing, target
-        // is Closed. iOS uses this for the slider position.
-        const hkTgt = (hkCur === Characteristic.CurrentDoorState.OPEN || hkCur === Characteristic.CurrentDoorState.OPENING)
-          ? Characteristic.TargetDoorState.OPEN
-          : Characteristic.TargetDoorState.CLOSED;
-        try { this.garageDoorService.updateCharacteristic(Characteristic.TargetDoorState, hkTgt); } catch (e) { /* ignore */ }
-      }
-    }
+    this.applyDoorState(status.garageDoorState);
     if (this.garageDoorService && typeof status.garageObstructed === 'boolean') {
       if (this.lastObstructed !== status.garageObstructed) {
         // Drive ObstructionDetected on the door tile too (separate update
@@ -552,14 +593,14 @@ class RatgdoForceCloseAccessory {
         const value = status.garageObstructed
           ? Characteristic.ContactSensorState.CONTACT_NOT_DETECTED
           : Characteristic.ContactSensorState.CONTACT_DETECTED;
-        this.obstructionService.updateCharacteristic(Characteristic.ContactSensorState, value);
+        try { this.obstructionService.updateCharacteristic(Characteristic.ContactSensorState, value); } catch (e) { /* ignore */ }
         this.log.info(`Obstruction ${status.garageObstructed ? 'DETECTED' : 'cleared'}`);
       }
     }
     if (this.motionService && typeof status.garageMotion === 'boolean') {
       if (this.lastMotion !== status.garageMotion) {
         this.lastMotion = status.garageMotion;
-        this.motionService.updateCharacteristic(Characteristic.MotionDetected, status.garageMotion);
+        try { this.motionService.updateCharacteristic(Characteristic.MotionDetected, status.garageMotion); } catch (e) { /* ignore */ }
         this.log.info(`Motion ${status.garageMotion ? 'detected' : 'cleared'}`);
       }
     }
@@ -585,6 +626,13 @@ class RatgdoForceCloseAccessory {
     await this.postSetGdoMulti(pairs);
   }
 
+  // Resolves with the outcome, after logging the details itself:
+  //   'closed'         door confirmed Closed
+  //   'already-closed' door was Closed before anything was sent
+  //   'stopped'        door was opening and was only stopped
+  //   'unconfirmed'    close started (or was sent) but Closed was not seen in time
+  //   'failed'         POST failed or the door never started closing
+  // Rejects only on unexpected errors (legacy path POST failures).
   async runForceClose() {
     // Pre-flight always runs (used by both modes for the early-exit on
     // already-Closed). useForceClose mode then takes a much shorter path
@@ -592,22 +640,24 @@ class RatgdoForceCloseAccessory {
     const status = await this.getStatusJson();
     if (status) {
       const ttcLog = (typeof status.TTCseconds === 'number') ? `, TTCseconds=${status.TTCseconds}` : '';
-      this.log.info(`Pre-flight: door=${status.garageDoorState}, ${this.settingKey}=${status[this.settingKey]}${ttcLog}`);
+      // The obstruction-source setting only matters to the legacy path;
+      // in forceClose mode it is never read or changed, so leave it out.
+      const settingLog = this.useForceClose ? '' : `, ${this.settingKey}=${status[this.settingKey]}`;
+      this.log.info(`Pre-flight: door=${status.garageDoorState}${settingLog}${ttcLog}`);
+      // The regular status poll is paused while a force-close runs, so
+      // feed what we read here to the door tile ourselves.
+      this.applyDoorState(status.garageDoorState);
       if (status.garageDoorState === 'Closed') {
         this.log.info('Door already closed. Nothing to do.');
-        return;
+        return 'already-closed';
       }
     }
 
     // useForceClose mode: single POST, ratgdo simulates wall-button hold.
     // Requires custom firmware that exposes the forceClose /setgdo handler
-    // (see README).
-    //
-    // Sec+1.0 GDO motors sometimes interpret the first hold-to-close as
-    // accidental and require a second attempt to confirm intent. The plugin
-    // auto-retries up to 2 times if the door doesn't transition to Closing
-    // within a few seconds of the POST. Each retry posts a fresh forceClose
-    // and re-verifies. Avoids requiring the user to tap the switch twice.
+    // (see README). The plugin sends that POST exactly once and never
+    // retries it — the two-press sequence, and any retry when the opener
+    // backs out, belong to the firmware (details below).
     if (this.useForceClose) {
       // v1.2.1: forceclose.5+ firmware does the full 2-press override
       // sequence inside a single POST (~8.5s firmware-side: press-hold-
@@ -631,7 +681,7 @@ class RatgdoForceCloseAccessory {
         this.log.info(`Force-close: POST returned 200 after ${Date.now() - t0}ms`);
       } catch (err) {
         this.log.error(`Force-close: POST failed — ${err.message}. Is the firmware patched (v3.4.4-forceclose.5+)? See README.`);
-        return;
+        return 'failed';
       }
 
       // Poll garageDoorState through the whole sequence. Print every state
@@ -639,36 +689,56 @@ class RatgdoForceCloseAccessory {
       // motor's first response usually shows up at ~T+10s (after press 2 +
       // its own TTC); door physically Closed around T+22s.
       const POLL_INTERVAL_MS = 500;
-      const MAX_WAIT_MS = 30000; // covers worst-case full 2-press + close
+      const MAX_WAIT_MS = this.forceCloseMonitorWindowMs();
       const SETTLE_AFTER_CLOSED_MS = 1000;
       let lastState = startState;
       let observedClosing = false;
       let closedAt = null;
+      // A forceClose sent while the door is still opening only stops it
+      // (current firmware: one press, no second press, door left Stopped).
+      // That is the firmware doing what it should, not a failed close, so
+      // it gets its own outcome below. When the pre-flight read failed the
+      // starting state is taken from the first state seen instead. Only
+      // the wording of the result differs: the door is still watched for
+      // the whole window, exactly as when a close fails.
+      let wasOpening = startState === 'Opening';
 
       while (Date.now() - t0 < MAX_WAIT_MS) {
         await sleep(POLL_INTERVAL_MS);
         const s = await this.getStatusJson();
         if (!s) continue;
         const state = s.garageDoorState;
+        // Keep the HomeKit door tile live (Closing → Closed) during the
+        // sequence; the regular status poll is paused while busy.
+        this.applyDoorState(state);
         const elapsed = ((Date.now() - t0) / 1000).toFixed(1);
         if (state !== lastState) {
           this.log.info(`Force-close: +${elapsed}s — door=${lastState} → ${state}`);
           lastState = state;
           if (state === 'Closing') observedClosing = true;
           if (state === 'Closed') { closedAt = Date.now(); break; }
+          if (state === 'Opening' && startState === 'unknown' && !observedClosing) wasOpening = true;
         }
       }
 
       const totalS = ((Date.now() - t0) / 1000).toFixed(1);
+      const stoppedOnly = wasOpening && !observedClosing && lastState === 'Stopped';
+      let outcome;
       if (closedAt) {
+        outcome = 'closed';
         await sleep(SETTLE_AFTER_CLOSED_MS);
         this.log.info(`Force-close: SUCCESS — door Closed after ${totalS}s${observedClosing ? '' : ' (no Closing state observed; door may have closed quickly)'}`);
+      } else if (stoppedOnly) {
+        outcome = 'stopped';
+        this.log.warn(`Force-close: the door was still opening, so the firmware only stopped it (door still Stopped after ${totalS}s) — a close request on an opening door does not close it. Request close again to close it.`);
       } else if (observedClosing) {
+        outcome = 'unconfirmed';
         this.log.warn(`Force-close: door reached Closing but not yet Closed within ${totalS}s. May still be in motion — check ratgdo state directly.`);
       } else {
+        outcome = 'failed';
         this.log.error(`Force-close: FAILED — door state never left ${lastState} within ${totalS}s. Firmware sequence completed but motor refused override. Possible causes: (a) running vanilla firmware without forceClose handler, (b) photo-eye is blocked at the GDO motor's own terminals (independent of ratgdo), (c) hold duration too short — try bumping forceCloseHoldMs.`);
       }
-      return;
+      return outcome;
     }
 
     const originalValue = status ? status[this.settingKey] : null;
@@ -718,10 +788,40 @@ class RatgdoForceCloseAccessory {
       // the HTTP request landed; the firmware can crash mid-sequence
       // without the door ever moving. With TTC bundled to 0 this should
       // confirm in <2s instead of ~8s.
-      const closeStarted = await this.verifyCloseStarted();
+      //
+      // The window has to outlast the device's time-to-close warning: the
+      // door only starts moving once TTCseconds has run. That delay is 0
+      // only when this run actually flashed TTCseconds=0 in Step 1;
+      // otherwise the device's own value applies (up to 30s), and when it
+      // could not be read the maximum is assumed.
+      const ttcZeroedThisRun = flashApplied && willBundleTtc;
+      const ttcSeconds = ttcZeroedThisRun
+        ? 0
+        : (originalTtc !== null ? Math.min(Math.max(originalTtc, 0), MAX_TTC_SECONDS) : MAX_TTC_SECONDS);
+      const closeStarted = await this.verifyCloseStarted(CLOSE_START_BASE_MS + ttcSeconds * 1000);
       if (!closeStarted) {
-        this.log.error(`CRITICAL: door state never transitioned to Closing after POST 200. Close was lost (likely ratgdo firmware crash mid-close). Skipping Step 3 to avoid leaving in inconsistent state — restore manually if needed.`);
-        return;
+        // Returning here runs the finally block below, which puts back
+        // whatever Step 1 changed — nothing for the user to restore by hand.
+        const restoreNote = flashApplied
+          ? 'The settings changed in Step 1 are being restored automatically.'
+          : 'No settings were changed, so there is nothing to restore.';
+        const waitedS = Math.round((CLOSE_START_BASE_MS + ttcSeconds * 1000) / 1000);
+        // An opener stops an opening door on a close request instead of
+        // reversing it. That is expected, not a lost close — but only if
+        // the door really is Stopped now: the pre-flight reading can be
+        // long out of date by this point (Step 1 may have rebooted ratgdo).
+        let stoppedWhileOpening = false;
+        if (status && status.garageDoorState === 'Opening') {
+          const now = await this.getStatusJson();
+          stoppedWhileOpening = !!now && now.garageDoorState === 'Stopped';
+        }
+        if (stoppedWhileOpening) {
+          this.log.warn(`Door was opening when this sequence began and is now Stopped, not closing (waited ${waitedS}s) — a close request on an opening door only stops it. Request close again to close it. ${restoreNote}`);
+          return 'stopped';
+        } else {
+          this.log.error(`CRITICAL: door did not start closing within ${waitedS}s of the close POST (HTTP 200). The close was lost (likely a ratgdo firmware crash mid-close). ${restoreNote}`);
+        }
+        return 'failed';
       }
 
       // Active wait for door to actually finish closing, instead of a
@@ -748,6 +848,7 @@ class RatgdoForceCloseAccessory {
         this.log.info(`Step 3/3 SKIPPED: nothing changed in this sequence, nothing to restore`);
         flashApplied = false;
       }
+      return closedConfirmed ? 'closed' : 'unconfirmed';
     } finally {
       // If Step 1's flash succeeded but we threw before Step 3 finished,
       // restore — using the same bundled pre-flight values.
@@ -792,15 +893,26 @@ class RatgdoForceCloseAccessory {
     return false;
   }
 
+  // How long the useForceClose path watches the door after its POST. The
+  // firmware's two presses each last forceCloseHoldMs with a 1.5s gap, the
+  // door can take ~2s to report Closing after the second press, and then
+  // needs its full travel time. 30s covers the default 3.5s hold; longer
+  // holds (up to 10s) need more, or the door would still be moving when
+  // the window ends.
+  forceCloseMonitorWindowMs() {
+    const sequenceMs = 2 * this.forceCloseHoldMs + FORCE_CLOSE_GAP_MS + 2000;
+    return Math.max(FORCE_CLOSE_MONITOR_MIN_MS, sequenceMs + DOOR_TRAVEL_ALLOWANCE_MS);
+  }
+
   // After Step 2 (close POST), verify the door actually starts closing by
   // polling garageDoorState for the Open → Closing/Closed transition.
   // ratgdo's 200 OK only confirms the HTTP request was received; the actual
-  // close happens later (5s TTC + close cycle), and the firmware can crash
-  // between those two events without the door ever moving. Returns true if
-  // we observed the transition, false if it never happened in the window.
-  async verifyCloseStarted() {
+  // close happens later (TTC warning + close cycle), and the firmware can
+  // crash between those two events without the door ever moving. Returns
+  // true if we observed the transition, false if it never happened within
+  // maxWaitMs (the caller adds the TTC delay in effect for this run).
+  async verifyCloseStarted(maxWaitMs = CLOSE_START_BASE_MS) {
     const start = Date.now();
-    const maxWaitMs = 10000;
     const probeIntervalMs = 500;
     while (Date.now() - start < maxWaitMs) {
       try {
@@ -845,7 +957,9 @@ class RatgdoForceCloseAccessory {
   // ONCE at the end of the loop (verified in homekit-ratgdo32 web.cpp), so
   // bundling obstFromStatus and TTCseconds in one POST = one flash save =
   // one reboot, instead of two flashes / two reboots.
-  async postSetGdoMulti(pairs) {
+  //
+  // timeoutMs is optional; callers that expect a slow reply can raise it.
+  async postSetGdoMulti(pairs, timeoutMs = SETGDO_POST_TIMEOUT_MS) {
     const url = `${this.ratgdoHost}/setgdo`;
     const body = Object.entries(pairs)
       .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(formatVal(v))}`)
@@ -859,6 +973,7 @@ class RatgdoForceCloseAccessory {
         'Connection': 'close',
       },
       body,
+      timeoutMs,
     });
   }
 
@@ -889,11 +1004,14 @@ class RatgdoForceCloseAccessory {
   // GDO-comms task isn't running yet. We have to wait for a valid door
   // state before sending Step 2 — otherwise Step 2 disappears into a void.
   //
-  // Returns true once HTTP + GDO comms are both up, false on timeout.
+  // Resolves once HTTP + GDO comms are both up, or when interStepMaxWaitMs
+  // runs out. A timeout is logged here and deliberately not reported to the
+  // caller: both callers go on to send their POST either way (best effort —
+  // the close is then checked by verifyCloseStarted, and a restore must be
+  // attempted regardless), so there is no return value to act on.
   async waitForRatgdoReady() {
     const start = Date.now();
     const deadline = start + this.interStepMaxWaitMs;
-    const pollIntervalMs = 250;
     const validStates = ['Open', 'Closed', 'Opening', 'Closing', 'Stopped'];
     let attempts = 0;
     let httpUpAt = null;
@@ -915,13 +1033,13 @@ class RatgdoForceCloseAccessory {
 
         if (state && validStates.includes(state)) {
           const total = Date.now() - start;
-          const commsLag = httpUpAt !== null ? (Date.now() - httpUpAt) : 0;
           if (httpUpAt !== null) {
+            const commsLag = Date.now() - httpUpAt;
             this.log.info(`  → ratgdo fully ready (door=${state}) after ${total}ms (HTTP-up at ${httpUpAt - start}ms, GDO-comms +${commsLag}ms)`);
           } else if (attempts > 1) {
             this.log.info(`  → ratgdo ready (door=${state}) after ${attempts} probes (${total}ms)`);
           }
-          return true;
+          return;
         }
 
         if (httpUpAt === null) httpUpAt = Date.now();
@@ -932,11 +1050,10 @@ class RatgdoForceCloseAccessory {
       } catch (err) {
         if (!isTransientConnectionError(err)) throw err;
       }
-      await sleep(pollIntervalMs);
+      await sleep(READY_PROBE_INTERVAL_MS);
     }
 
     this.log.warn(`ratgdo not fully ready after ${this.interStepMaxWaitMs}ms (${attempts} probes); proceeding anyway — close may be lost`);
-    return false;
   }
 
   // Handles digest auth in case ratgdo's "Require Password" is enabled.
@@ -975,12 +1092,15 @@ class RatgdoForceCloseAccessory {
         throw err;
       }
       const params = parseAuthHeaderParams(err.wwwAuthenticate);
+      const challengeAlgorithm = (params.algorithm || 'MD5').toUpperCase();
+      if (challengeAlgorithm !== 'MD5') {
+        this.log.warn(`Digest challenge asks for algorithm=${challengeAlgorithm}, but this plugin only implements MD5 (what ratgdo uses); answering with MD5 — authentication will probably be rejected.`);
+      }
       this.cachedAuth = {
         realm: params.realm || '',
         nonce: params.nonce || '',
         qop: (params.qop || 'auth').split(',')[0].trim(),
         opaque: params.opaque,
-        algorithm: (params.algorithm || 'MD5').toUpperCase(),
         nc: 1,
       };
       const auth = buildDigestAuthHeaderFromCached(this.cachedAuth, this.username, this.password, method, uri);
@@ -1030,11 +1150,24 @@ function setServiceName(service, name) {
   }
 }
 
-function normalizeHost(host) {
+// ratgdo serves /status.json and /setgdo from the root of its web server,
+// so anything after the host (a path pasted from the browser's address bar,
+// a query string) would make every request miss. Such a tail is dropped,
+// with a warning through the optional `warn` callback.
+function normalizeHost(host, warn) {
   if (!host) return null;
   let h = String(host).trim();
   if (!/^https?:\/\//i.test(h)) h = 'http://' + h;
-  return h.replace(/\/+$/, '');
+  h = h.replace(/\/+$/, '');
+  try {
+    const u = new URL(h);
+    if (u.pathname !== '/' || u.search || u.hash) {
+      const base = `${u.protocol}//${u.host}`;
+      if (warn) warn(`"ratgdoHost" must be the device address only; ignoring "${u.pathname}${u.search}${u.hash}" and using ${base}`);
+      return base;
+    }
+  } catch (e) { /* not parseable — keep as entered; requests will report "Invalid URL" */ }
+  return h;
 }
 
 function sleep(ms) {
@@ -1061,7 +1194,6 @@ function isTransientConnectionError(err) {
 }
 
 function formatVal(v) {
-  if (typeof v === 'boolean') return v ? 'true' : 'false';
   return String(v);
 }
 
@@ -1134,13 +1266,17 @@ function httpRequest(urlStr, { method = 'GET', headers = {}, body = null, timeou
 // auth, halving the number of HTTP requests we send to ratgdo per
 // force-close sequence. The caller is responsible for incrementing
 // cached.nc before calling.
+//
+// Only MD5 is implemented (it is what ratgdo's web server uses), so the
+// header always declares algorithm=MD5 to match the hash actually sent,
+// whatever the challenge named.
 function buildDigestAuthHeaderFromCached(cached, username, password, method, uri) {
   const crypto = require('crypto');
   const realm = cached.realm || '';
   const nonce = cached.nonce || '';
   const qop = cached.qop || 'auth';
   const opaque = cached.opaque;
-  const algorithm = cached.algorithm || 'MD5';
+  const algorithm = 'MD5';
 
   const md5 = (s) => crypto.createHash('md5').update(s).digest('hex');
   const ha1 = md5(`${username}:${realm}:${password}`);

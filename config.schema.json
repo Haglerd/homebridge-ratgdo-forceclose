@@ -1,8 +1,8 @@
 {
   "pluginAlias": "RatgdoForceClose",
   "pluginType": "accessory",
-  "headerDisplay": "Adds a momentary **Force Close** switch in HomeKit. On tap, the plugin temporarily changes ratgdo's obstruction-source setting (so the firmware ignores a sun-glare false-tripped photo eye), sends close, waits for the door to finish, then restores the setting.\n\n_Use only when you can see the door and have confirmed nothing is in the way. Don't put this switch in an automation._",
-  "footerDisplay": "After saving, restart the Homebridge child bridge (or Homebridge itself) so the new switch shows up in the Home app.\n\n**Need help?** See the [README](https://github.com/Haglerd/homebridge-ratgdo-forceclose#readme) for the four-step POST sequence, troubleshooting, and the safety notice.",
+  "headerDisplay": "Adds a **Force Close** garage door tile to HomeKit (or a momentary switch, if you turn the tile off below). Closing it sends a single forceClose request to ratgdo; the [Haglerd/homekit-ratgdo32](https://github.com/Haglerd/homekit-ratgdo32) firmware then performs the wall-button hold-to-close override itself, which closes the door even when a sun-glare false-tripped photo eye reports an obstruction. No ratgdo setting is changed and nothing has to be restored afterwards.\n\n_Use only when you can see the door and have confirmed nothing is in the way. Don't put this accessory in an automation._\n\nOn stock ratgdo firmware without the forceClose handler, turn off 'Use forceClose handler': the plugin then falls back to the legacy sequence described in the 'Legacy obstFromStatus mode' section at the bottom.",
+  "footerDisplay": "After saving, restart the Homebridge child bridge (or Homebridge itself) so the accessory shows up in the Home app.\n\n**Need help?** See the [README](https://github.com/Haglerd/homebridge-ratgdo-forceclose#readme) for how the default single-request forceClose mode and the legacy multi-step mode work, troubleshooting, and the safety notice.",
   "schema": {
     "type": "object",
     "required": ["name", "ratgdoHost"],
@@ -17,7 +17,6 @@
         "title": "ratgdo URL",
         "type": "string",
         "placeholder": "http://192.168.1.50",
-        "format": "uri",
         "description": "Base URL of your ratgdo (the IP or hostname you use to access its web UI). The 'http://' prefix is added automatically if you omit it."
       },
       "username": {
@@ -111,7 +110,7 @@
         "default": 3500,
         "minimum": 1000,
         "maximum": 10000,
-        "description": "How long ratgdo simulates the wall-button hold when 'Use forceClose' is ON. 3500ms (3.5s) covers most GDO motors. Bump higher if the motor refuses the hold; some Sec+ 1.0 motors need 4–5s. The plugin auto-retries up to 3 times if the door doesn't start moving."
+        "description": "How long ratgdo holds each simulated wall-button press when 'Use forceClose' is ON. 3500ms (3.5s) covers most GDO motors. Bump higher if the motor refuses the hold; some Sec+ 1.0 motors need 4–5s. The plugin sends one forceClose request and does not retry; the two-press sequence, and any retry when the opener backs out, are handled by the ratgdo firmware."
       },
       "enableRebootButton": {
         "title": "Add a Reboot ratgdo switch",
@@ -171,6 +170,7 @@
         "type": "object",
         "title": "Device defaults pushed on init",
         "description": "Optional values pushed to ratgdo when 'Manage device settings' is ON. Leave a field blank to NOT push that setting (the plugin only sends keys you actually set). Each setting has a safe range; the plugin clamps invalid values.",
+        "additionalProperties": false,
         "properties": {
           "TTCseconds": {
             "title": "Default time-to-close warning (seconds, 0–30)",
@@ -228,7 +228,17 @@
       "type": "fieldset",
       "title": "Mode (recommended defaults)",
       "expandable": false,
-      "items": ["useForceClose", "forceCloseHoldMs", "presentAsGarageDoor", "cooldownMs"]
+      "items": [
+        "useForceClose",
+        {
+          "key": "forceCloseHoldMs",
+          "condition": {
+            "functionBody": "return model.useForceClose !== false;"
+          }
+        },
+        "presentAsGarageDoor",
+        "cooldownMs"
+      ]
     },
     {
       "type": "fieldset",
