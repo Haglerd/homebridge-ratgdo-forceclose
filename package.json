@@ -1,7 +1,7 @@
 {
   "name": "homebridge-ratgdo-forceclose",
   "displayName": "Ratgdo Force Close",
-  "version": "1.4.1",
+  "version": "1.5.0",
   "scripts": {
     "test": "node tests/smoke.test.js"
   },
@@ -9,7 +9,7 @@
   "main": "index.js",
   "engines": {
     "node": "^18.20.0 || ^20.0.0 || ^22.0.0 || ^24.0.0",
-    "homebridge": "^1.8.0 || ^2.0.0-beta.0"
+    "homebridge": "^1.8.0 || ^2.0.0"
   },
   "funding": "https://github.com/sponsors/Haglerd",
   "keywords": [
