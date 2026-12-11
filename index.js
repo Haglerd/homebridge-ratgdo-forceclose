@@ -6,6 +6,8 @@ const { URL } = require('url');
 
 const PLUGIN_NAME = 'homebridge-ratgdo-forceclose';
 const ACCESSORY_NAME = 'RatgdoForceClose';
+// Reported to HomeKit as the accessory's FirmwareRevision.
+const PLUGIN_VERSION = require('./package.json').version;
 
 // Response timeout for POST /setgdo. ratgdo answers /setgdo straight away —
 // also for forceClose, whose button hold runs after the reply — so this
@@ -178,7 +180,7 @@ class RatgdoForceCloseAccessory {
       .setCharacteristic(Characteristic.Manufacturer, 'DIY')
       .setCharacteristic(Characteristic.Model, 'Ratgdo Force Close')
       .setCharacteristic(Characteristic.SerialNumber, this.name.replace(/\s+/g, '-'))
-      .setCharacteristic(Characteristic.FirmwareRevision, require('./package.json').version);
+      .setCharacteristic(Characteristic.FirmwareRevision, PLUGIN_VERSION);
 
     // Last-known door state (driven by status poll) — used by the
     // GarageDoorOpener service's CurrentDoorState getter and to decide

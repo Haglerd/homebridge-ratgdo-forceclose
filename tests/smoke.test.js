@@ -119,11 +119,19 @@ assert.doesNotThrow(() => new Function(indexSrc), 'index.js parses as JS');
 
 // ---------- 4. FirmwareRevision sourced from package.json ----------
 
+// Module-level constant read from package.json, used for FirmwareRevision.
+// (Section 6 also checks the value the constructed accessory reports.)
 assert.match(
   indexSrc,
-  /FirmwareRevision[^)]*require\(['"]\.\/package\.json['"]\)\.version/,
-  "FirmwareRevision sourced from require('./package.json').version (not hardcoded)"
+  /^const PLUGIN_VERSION = require\(['"]\.\/package\.json['"]\)\.version;/m,
+  "PLUGIN_VERSION sourced from require('./package.json').version at module level (not hardcoded)"
 );
+assert.match(
+  indexSrc,
+  /FirmwareRevision,\s*PLUGIN_VERSION\)/,
+  'FirmwareRevision is set from PLUGIN_VERSION'
+);
+assert.strictEqual(indexSrc.match(/require\(['"]\.\/package\.json['"]\)/g).length, 1, 'package.json is required exactly once');
 
 // ---------- 5. Mock-API smoke check ----------
 // Load index.js with a minimal mock api so we can assert it registers
