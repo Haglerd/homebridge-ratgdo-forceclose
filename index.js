@@ -632,6 +632,9 @@ class RatgdoForceCloseAccessory {
     if (status) {
       const ttcLog = (typeof status.TTCseconds === 'number') ? `, TTCseconds=${status.TTCseconds}` : '';
       this.log.info(`Pre-flight: door=${status.garageDoorState}, ${this.settingKey}=${status[this.settingKey]}${ttcLog}`);
+      // The regular status poll is paused while a force-close runs, so
+      // feed what we read here to the door tile ourselves.
+      this.applyDoorState(status.garageDoorState);
       if (status.garageDoorState === 'Closed') {
         this.log.info('Door already closed. Nothing to do.');
         return;
@@ -695,6 +698,9 @@ class RatgdoForceCloseAccessory {
         const s = await this.getStatusJson();
         if (!s) continue;
         const state = s.garageDoorState;
+        // Keep the HomeKit door tile live (Closing → Closed) during the
+        // sequence; the regular status poll is paused while busy.
+        this.applyDoorState(state);
         const elapsed = ((Date.now() - t0) / 1000).toFixed(1);
         if (state !== lastState) {
           this.log.info(`Force-close: +${elapsed}s — door=${lastState} → ${state}`);
