@@ -343,8 +343,13 @@ class RatgdoForceCloseAccessory {
     this.busy = true;
     this.lastFiredAt = Date.now();
 
+    // runForceClose resolves for failures it has already logged (POST
+    // failed, door never moved, ...), so only announce completion when it
+    // reports that the door actually reached Closed.
     this.runForceClose()
-      .then(() => this.log.info('Force close sequence complete.'))
+      .then((outcome) => {
+        if (outcome === 'closed') this.log.info('Force close sequence complete.');
+      })
       .catch((err) => this.log.error('Force close error:', err.message))
       .finally(() => {
         this.busy = false;
@@ -624,6 +629,13 @@ class RatgdoForceCloseAccessory {
     await this.postSetGdoMulti(pairs);
   }
 
+  // Resolves with the outcome, after logging the details itself:
+  //   'closed'         door confirmed Closed
+  //   'already-closed' door was Closed before anything was sent
+  //   'stopped'        door was opening and was only stopped
+  //   'unconfirmed'    close started (or was sent) but Closed was not seen in time
+  //   'failed'         POST failed or the door never started closing
+  // Rejects only on unexpected errors (legacy path POST failures).
   async runForceClose() {
     // Pre-flight always runs (used by both modes for the early-exit on
     // already-Closed). useForceClose mode then takes a much shorter path
@@ -637,7 +649,7 @@ class RatgdoForceCloseAccessory {
       this.applyDoorState(status.garageDoorState);
       if (status.garageDoorState === 'Closed') {
         this.log.info('Door already closed. Nothing to do.');
-        return;
+        return 'already-closed';
       }
     }
 
@@ -673,7 +685,7 @@ class RatgdoForceCloseAccessory {
         this.log.info(`Force-close: POST returned 200 after ${Date.now() - t0}ms`);
       } catch (err) {
         this.log.error(`Force-close: POST failed — ${err.message}. Is the firmware patched (v3.4.4-forceclose.5+)? See README.`);
-        return;
+        return 'failed';
       }
 
       // Poll garageDoorState through the whole sequence. Print every state
@@ -713,17 +725,22 @@ class RatgdoForceCloseAccessory {
       }
 
       const totalS = ((Date.now() - t0) / 1000).toFixed(1);
+      let outcome;
       if (closedAt) {
+        outcome = 'closed';
         await sleep(SETTLE_AFTER_CLOSED_MS);
         this.log.info(`Force-close: SUCCESS — door Closed after ${totalS}s${observedClosing ? '' : ' (no Closing state observed; door may have closed quickly)'}`);
       } else if (stoppedOnly) {
+        outcome = 'stopped';
         this.log.warn(`Force-close: the door was still opening, so the firmware only stopped it (door=Stopped after ${totalS}s) — a close request on an opening door does not close it. Request close again to close it.`);
       } else if (observedClosing) {
+        outcome = 'unconfirmed';
         this.log.warn(`Force-close: door reached Closing but not yet Closed within ${totalS}s. May still be in motion — check ratgdo state directly.`);
       } else {
+        outcome = 'failed';
         this.log.error(`Force-close: FAILED — door state never left ${lastState} within ${totalS}s. Firmware sequence completed but motor refused override. Possible causes: (a) running vanilla firmware without forceClose handler, (b) photo-eye is blocked at the GDO motor's own terminals (independent of ratgdo), (c) hold duration too short — try bumping forceCloseHoldMs.`);
       }
-      return;
+      return outcome;
     }
 
     const originalValue = status ? status[this.settingKey] : null;
@@ -795,10 +812,11 @@ class RatgdoForceCloseAccessory {
           // An opener stops an opening door on a close request instead of
           // reversing it. Expected, not a lost close.
           this.log.warn(`Door was still opening when the close was sent and did not start closing within ${waitedS}s — a close request on an opening door only stops it. Request close again to close it. ${restoreNote}`);
+          return 'stopped';
         } else {
           this.log.error(`CRITICAL: door did not start closing within ${waitedS}s of the close POST (HTTP 200). The close was lost (likely a ratgdo firmware crash mid-close). ${restoreNote}`);
         }
-        return;
+        return 'failed';
       }
 
       // Active wait for door to actually finish closing, instead of a
@@ -825,6 +843,7 @@ class RatgdoForceCloseAccessory {
         this.log.info(`Step 3/3 SKIPPED: nothing changed in this sequence, nothing to restore`);
         flashApplied = false;
       }
+      return closedConfirmed ? 'closed' : 'unconfirmed';
     } finally {
       // If Step 1's flash succeeded but we threw before Step 3 finished,
       // restore — using the same bundled pre-flight values.
