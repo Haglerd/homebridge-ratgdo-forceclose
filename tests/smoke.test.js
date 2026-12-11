@@ -596,6 +596,9 @@ asyncTests.push(async () => {
   await acc.postSetGdoMulti({ TTCseconds: 0 }, 8000);
   assert.strictEqual(dev.lastPostOpts.timeoutMs, 8000, 'caller can pass a longer timeout');
   assert.deepStrictEqual(dev.posts, [{ garageDoorState: '1' }, { TTCseconds: '0' }]);
+  // Value formatting on the wire: booleans as true/false, numbers as digits.
+  await acc.postSetGdoMulti({ obstFromStatus: true, lightHomeKit: false, forceClose: 3500 });
+  assert.strictEqual(dev.lastPostOpts.body, 'obstFromStatus=true&lightHomeKit=false&forceClose=3500', 'form body encoding');
 });
 
 // --- A close that does not start: what gets logged, what gets restored ---
