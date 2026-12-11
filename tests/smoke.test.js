@@ -390,6 +390,8 @@ asyncTests.push(async () => {
     const dev = attachFakeDevice(acc, { status: { garageDoorState: 'Closed', obstFromStatus: false, TTCseconds: 5 } });
     await acc.runForceClose();
     assert.deepStrictEqual(dev.posts, [], `already-closed door gets no POST (useForceClose=${useForceClose})`);
+    assert.ok(log.has('info', /Pre-flight: door=Closed.*TTCseconds=5/), 'pre-flight logs door state and TTC');
+    assert.strictEqual(log.has('info', /Pre-flight:.*obstFromStatus=false/), !useForceClose, 'pre-flight logs the obstruction setting only in legacy mode');
     assert.ok(log.has('info', /already closed/i), 'already-closed is logged');
   }
 });

@@ -643,7 +643,10 @@ class RatgdoForceCloseAccessory {
     const status = await this.getStatusJson();
     if (status) {
       const ttcLog = (typeof status.TTCseconds === 'number') ? `, TTCseconds=${status.TTCseconds}` : '';
-      this.log.info(`Pre-flight: door=${status.garageDoorState}, ${this.settingKey}=${status[this.settingKey]}${ttcLog}`);
+      // The obstruction-source setting only matters to the legacy path;
+      // in forceClose mode it is never read or changed, so leave it out.
+      const settingLog = this.useForceClose ? '' : `, ${this.settingKey}=${status[this.settingKey]}`;
+      this.log.info(`Pre-flight: door=${status.garageDoorState}${settingLog}${ttcLog}`);
       // The regular status poll is paused while a force-close runs, so
       // feed what we read here to the door tile ourselves.
       this.applyDoorState(status.garageDoorState);
