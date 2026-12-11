@@ -2,7 +2,7 @@
   "pluginAlias": "RatgdoForceClose",
   "pluginType": "accessory",
   "headerDisplay": "Adds a **Force Close** garage door tile to HomeKit (or a momentary switch, if you turn the tile off below). Closing it sends a single forceClose request to ratgdo; the [Haglerd/homekit-ratgdo32](https://github.com/Haglerd/homekit-ratgdo32) firmware then performs the wall-button hold-to-close override itself, which closes the door even when a sun-glare false-tripped photo eye reports an obstruction. No ratgdo setting is changed and nothing has to be restored afterwards.\n\n_Use only when you can see the door and have confirmed nothing is in the way. Don't put this accessory in an automation._\n\nOn stock ratgdo firmware without the forceClose handler, turn off 'Use forceClose handler': the plugin then falls back to the legacy sequence described in the 'Legacy obstFromStatus mode' section at the bottom.",
-  "footerDisplay": "After saving, restart the Homebridge child bridge (or Homebridge itself) so the new switch shows up in the Home app.\n\n**Need help?** See the [README](https://github.com/Haglerd/homebridge-ratgdo-forceclose#readme) for the four-step POST sequence, troubleshooting, and the safety notice.",
+  "footerDisplay": "After saving, restart the Homebridge child bridge (or Homebridge itself) so the accessory shows up in the Home app.\n\n**Need help?** See the [README](https://github.com/Haglerd/homebridge-ratgdo-forceclose#readme) for how the default single-request forceClose mode and the legacy multi-step mode work, troubleshooting, and the safety notice.",
   "schema": {
     "type": "object",
     "required": ["name", "ratgdoHost"],
