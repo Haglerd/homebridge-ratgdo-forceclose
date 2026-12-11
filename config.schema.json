@@ -171,6 +171,7 @@
         "type": "object",
         "title": "Device defaults pushed on init",
         "description": "Optional values pushed to ratgdo when 'Manage device settings' is ON. Leave a field blank to NOT push that setting (the plugin only sends keys you actually set). Each setting has a safe range; the plugin clamps invalid values.",
+        "additionalProperties": false,
         "properties": {
           "TTCseconds": {
             "title": "Default time-to-close warning (seconds, 0–30)",
