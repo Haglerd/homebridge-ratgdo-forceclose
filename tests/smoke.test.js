@@ -324,6 +324,42 @@ function attachFakeDevice(acc, { status, onSetGdo }) {
   });
 }
 
+// --- forceClose happy path: one POST, door tile follows the door ---
+asyncTests.push(async () => {
+  const C = fakeCharacteristic.CurrentDoorState;
+  const T = fakeCharacteristic.TargetDoorState;
+  const { acc, log } = makeAccessory({});
+  const door = acc.getServices()[1];
+  const dev = attachFakeDevice(acc, {
+    status: { garageDoorState: 'Open' },
+    onSetGdo: (pairs, d) => {
+      if (!pairs.forceClose) return;
+      setTimeout(() => { d.status = { garageDoorState: 'Closing' }; }, 200);
+      setTimeout(() => { d.status = { garageDoorState: 'Closed' }; }, 1300);
+    },
+  });
+  await acc.runForceClose();
+  assert.deepStrictEqual(dev.posts, [{ forceClose: '3500' }], 'exactly one forceClose POST with the configured hold');
+  const cur = door.updates.filter(([n]) => n === 'CurrentDoorState').map(([, v]) => v);
+  assert.deepStrictEqual(cur, [C.OPEN, C.CLOSING, C.CLOSED], 'door tile shows Open → Closing → Closed during the force-close');
+  assert.strictEqual(door.lastUpdate(T), T.CLOSED, 'target ends Closed');
+  assert.strictEqual(acc.lastDoorState, 'Closed', 'lastDoorState tracks the monitored state');
+  assert.strictEqual(await door.handlers.CurrentDoorState.onGet(), C.CLOSED, 'CurrentDoorState getter reads Closed');
+  assert.ok(log.has('info', /Force-close: SUCCESS/), 'success is logged');
+  assert.ok(!log.has('error', /./) && !log.has('warn', /./), 'clean run logs no warnings or errors');
+});
+
+// --- Already closed: nothing is sent ---
+asyncTests.push(async () => {
+  for (const useForceClose of [true, false]) {
+    const { acc, log } = makeAccessory({ useForceClose });
+    const dev = attachFakeDevice(acc, { status: { garageDoorState: 'Closed', obstFromStatus: false, TTCseconds: 5 } });
+    await acc.runForceClose();
+    assert.deepStrictEqual(dev.posts, [], `already-closed door gets no POST (useForceClose=${useForceClose})`);
+    assert.ok(log.has('info', /already closed/i), 'already-closed is logged');
+  }
+});
+
 // --- /setgdo POSTs carry an explicit timeout ---
 asyncTests.push(async () => {
   const { acc } = makeAccessory({});
@@ -400,6 +436,7 @@ Promise.all(asyncTests.map((t) => t())).then(() => {
     'door state mapping',
     'close-start windows',
     'close-not-started reporting',
+    'force-close door tile updates',
   ].join(', '), ')');
 }).catch((err) => {
   console.error(err);
