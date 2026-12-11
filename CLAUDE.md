@@ -8,7 +8,7 @@ Homebridge plugin fork that adds a force-close switch to ratgdo accessories. For
 
 - **Plugin**: Node.js (TypeScript), runs inside Homebridge
 - **Tests**: smoke tests under `tests/`
-- **Pi deploy target**: Homebridge runs on Raspberry Pi at `the Pi`, SSH via `the Pi key`
+- **Pi deploy target**: Homebridge runs on Raspberry Pi (host and key in the gitignored `.claude/pi.local`; use `./tools/pi-ssh.sh`)
 
 ## Working rules
 

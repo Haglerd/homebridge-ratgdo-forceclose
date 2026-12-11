@@ -5,7 +5,7 @@ description: Deploy plugin changes to the Pi-hosted Homebridge and restart. Use 
 
 # Deploy to Pi Homebridge
 
-Pi: `the Pi`, key `the Pi key`. Homebridge runs as a service.
+Pi: host and key are in the gitignored `.claude/pi.local`; use `./tools/pi-ssh.sh`. Homebridge runs as a service.
 
 ## Process
 
@@ -19,7 +19,7 @@ Pi: `the Pi`, key `the Pi key`. Homebridge runs as a service.
    ```
 3. Copy to Pi
    ```bash
-   scp -i the Pi key homebridge-ratgdo-forceclose-*.tgz the Pi:~/
+   . .claude/pi.local && scp -i "$PI_KEY" homebridge-ratgdo-forceclose-*.tgz "$PI_SSH":~/
    ```
 4. Install on Pi (Homebridge plugin install path)
    ```bash
@@ -28,7 +28,7 @@ Pi: `the Pi`, key `the Pi key`. Homebridge runs as a service.
 5. Restart Homebridge child bridge for this plugin only (don't take down the whole Homebridge)
    ```bash
    ./tools/pi-ssh.sh 'sudo systemctl restart homebridge'
-   # Or use the Homebridge UI at http://the Pi:8581 to restart just the child bridge
+   # Or use the Homebridge UI at http://<pi-host>:8581 to restart just the child bridge
    ```
 6. Tail logs to confirm load
    ```bash

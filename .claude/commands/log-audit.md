@@ -6,7 +6,7 @@ Pull Homebridge journalctl logs from the Pi, analyze for plugin errors, append f
 
 1. Invoke the `log-auditor` agent
 2. Auditor reads `.claude/.log_audit_state` for last checkpoint
-3. Auditor SSHes to Pi (`the Pi`), runs `sudo journalctl -u homebridge --since "<checkpoint>"`
+3. Auditor SSHes to Pi (`./tools/pi-ssh.sh`), runs `sudo journalctl -u homebridge --since "<checkpoint>"`
 4. Filters to plugin-tagged lines (`[Force Close Garage]`, `homebridge-ratgdo-forceclose`, `Plugin error`, `Uncaught`)
 5. Pattern-matches across:
    - **P0**: plugin errors, child-bridge restart loops, port binds, HAPStatus toasts in Home, module-not-found

@@ -36,12 +36,12 @@ Auth: `sudo journalctl` typically requires the user to be in `adm` or `systemd-j
 
 ### Source 2 — Homebridge UI / config.json
 
-The Homebridge UI at `http://the Pi:8581` has a structured log viewer + child-bridge restart history. Cross-reference for restart causes when journalctl shows a restart but no clear pre-restart error.
+The Homebridge UI at `http://<pi-host>:8581` has a structured log viewer + child-bridge restart history. Cross-reference for restart causes when journalctl shows a restart but no clear pre-restart error.
 
 ```bash
 # Optional: query Homebridge UI API for last N child-bridge restarts
 curl -s -H "Authorization: Bearer $HB_TOKEN" \
-  http://the Pi:8581/api/server/child-bridges \
+  http://<pi-host>:8581/api/server/child-bridges \
   --max-time 5 2>/dev/null
 ```
 

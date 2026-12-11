@@ -13,3 +13,4 @@ yarn-error.log*
 .vscode/
 .idea/
 .claude/.log_audit_state
+.claude/pi.local

@@ -15,7 +15,7 @@ Begin planning on invocation.
 
 - **Plugin**: TypeScript, runs inside Homebridge as a child bridge
 - **Tests**: smoke tests under `tests/`
-- **Target runtime**: Homebridge on Raspberry Pi at `the Pi`
+- **Target runtime**: Homebridge on Raspberry Pi (host in the gitignored `.claude/pi.local`)
 
 ## Constraints
 

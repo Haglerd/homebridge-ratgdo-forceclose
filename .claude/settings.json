@@ -8,8 +8,8 @@
       "Bash(npx tsc *)",
       "Bash(gh pr *)",
       "Bash(gh run *)",
-      "Bash(ssh the Pi *)",
-      "Bash(curl -s http://the Pi:8581 *)"
+      "Bash(./tools/pi-ssh.sh *)",
+      "Bash(./tools/pi-ssh.sh curl *)"
     ],
     "deny": [
       "Bash(rm -rf *)",
