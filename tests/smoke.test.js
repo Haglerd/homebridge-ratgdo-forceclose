@@ -471,8 +471,9 @@ asyncTests.push(async () => {
 // --- handleOnSet: "sequence complete" only after a confirmed close ---
 {
   const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
-  const fire = async (deviceOpts, config) => {
+  const fire = async (deviceOpts, config, windowMs) => {
     const { acc, log } = makeAccessory(config || {});
+    if (windowMs) acc.forceCloseMonitorWindowMs = () => windowMs;
     const dev = attachFakeDevice(acc, deviceOpts);
     await acc.handleOnSet(true);
     assert.strictEqual(acc.busy, true, 'busy while the sequence runs');
@@ -508,7 +509,7 @@ asyncTests.push(async () => {
     const { log } = await fire({
       status: { garageDoorState: 'Opening' },
       onSetGdo: (pairs, d) => { d.status = { garageDoorState: 'Stopped' }; },
-    });
+    }, null, 1200);
     assert.ok(!log.has('info', COMPLETE), 'no completion line when the door was only stopped');
   });
   asyncTests.push(async () => {
@@ -644,9 +645,11 @@ asyncTests.push(async () => {
   });
 
   // forceClose mode on an opening door: firmware sends one press, door
-  // ends up Stopped. The plugin reports that and stops monitoring.
+  // ends up Stopped. The plugin reports that as a stop, not a failure,
+  // after watching the door for the whole window (as it does for a failure).
   asyncTests.push(async () => {
     const { acc, log } = makeAccessory({});
+    acc.forceCloseMonitorWindowMs = () => 1600;
     const dev = attachFakeDevice(acc, {
       status: { garageDoorState: 'Opening' },
       onSetGdo: (pairs, d) => { if (pairs.forceClose) setTimeout(() => { d.status = { garageDoorState: 'Stopped' }; }, 100); },
@@ -656,13 +659,14 @@ asyncTests.push(async () => {
     assert.deepStrictEqual(dev.posts, [{ forceClose: '3500' }], 'exactly one forceClose POST, no retry from the plugin');
     assert.ok(!log.has('error', /./), 'stop-only outcome logs no error');
     assert.ok(log.has('warn', /only stopped it/), 'stop-only outcome is explained');
-    assert.ok(Date.now() - t0 < 5000, 'monitoring ends once the door is Stopped');
+    assert.ok(Date.now() - t0 >= 1600, 'the door is watched for the whole window');
   });
 
   // Same, but the pre-flight read fails: the starting state is taken from
   // the first state the monitor sees.
   asyncTests.push(async () => {
     const { acc, log } = makeAccessory({});
+    acc.forceCloseMonitorWindowMs = () => 1600;
     attachFakeDevice(acc, {
       status: null,
       onSetGdo: (pairs, d) => {

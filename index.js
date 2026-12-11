@@ -698,9 +698,10 @@ class RatgdoForceCloseAccessory {
       // (current firmware: one press, no second press, door left Stopped).
       // That is the firmware doing what it should, not a failed close, so
       // it gets its own outcome below. When the pre-flight read failed the
-      // starting state is taken from the first state seen instead.
+      // starting state is taken from the first state seen instead. Only
+      // the wording of the result differs: the door is still watched for
+      // the whole window, exactly as when a close fails.
       let wasOpening = startState === 'Opening';
-      let stoppedOnly = false;
 
       while (Date.now() - t0 < MAX_WAIT_MS) {
         await sleep(POLL_INTERVAL_MS);
@@ -717,11 +718,11 @@ class RatgdoForceCloseAccessory {
           if (state === 'Closing') observedClosing = true;
           if (state === 'Closed') { closedAt = Date.now(); break; }
           if (state === 'Opening' && startState === 'unknown' && !observedClosing) wasOpening = true;
-          if (state === 'Stopped' && wasOpening && !observedClosing) { stoppedOnly = true; break; }
         }
       }
 
       const totalS = ((Date.now() - t0) / 1000).toFixed(1);
+      const stoppedOnly = wasOpening && !observedClosing && lastState === 'Stopped';
       let outcome;
       if (closedAt) {
         outcome = 'closed';
@@ -729,7 +730,7 @@ class RatgdoForceCloseAccessory {
         this.log.info(`Force-close: SUCCESS — door Closed after ${totalS}s${observedClosing ? '' : ' (no Closing state observed; door may have closed quickly)'}`);
       } else if (stoppedOnly) {
         outcome = 'stopped';
-        this.log.warn(`Force-close: the door was still opening, so the firmware only stopped it (door=Stopped after ${totalS}s) — a close request on an opening door does not close it. Request close again to close it.`);
+        this.log.warn(`Force-close: the door was still opening, so the firmware only stopped it (door still Stopped after ${totalS}s) — a close request on an opening door does not close it. Request close again to close it.`);
       } else if (observedClosing) {
         outcome = 'unconfirmed';
         this.log.warn(`Force-close: door reached Closing but not yet Closed within ${totalS}s. May still be in motion — check ratgdo state directly.`);
