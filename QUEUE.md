@@ -149,3 +149,73 @@ These findings touch force-close state-machine timing. Human review required bef
 ## Recently completed
 
 _(prune to last 10)_
+
+### [P3] codebase-audit-2026-12-06-01 - engines.homebridge declares 2.0.0-beta.0 stale pre-release suffix, should be 2.0.0
+**Status:** queued
+**Source:** codebase-audit 2026-12-06 (Pi cron)
+**Issue:** Haglerd/homebridge-ratgdo-forceclose#86
+**Acceptance:** After fix, `package.json` engines.homebridge reads ` 1.8.0 2.0.0 ` (or ` 2.0.0 ` only) with no pre-release tag.
+**Notes:** `package.json`. Line 12: ` homebridge : 1.8.0 2.0.0-beta.0 `. Homebridge 2.0 shipped final in late 2024; the `-beta.0` suffix is a stale artifact. While semver math still includes the 2.0.0 final release, the beta tag also matches pre-release builds users shouldn't be on, and confuses npm peer-dep audits.
+
+### [P3] codebase-audit-2026-12-06-02 - config.schema.json footerDisplay says 'four-step POST sequence' but default mode (useForceClose=true) is a sin
+**Status:** queued
+**Source:** codebase-audit 2026-12-06 (Pi cron)
+**Issue:** Haglerd/homebridge-ratgdo-forceclose#87
+**Acceptance:** After fix, footerDisplay accurately describes both the single-POST default mode and the legacy four-step mode, or omits the step count.
+**Notes:** `config.schema.json`. Line 5: footerDisplay ends with 'See the README for the four-step POST sequence'. With `useForceClose` defaulting to `true` since v1.2.2, most users are on the single-POST path. The four-step description only applies to the legacy `useForceClose=false` path. This misleads the majority of users who click the README help link.
+
+### [P3] codebase-audit-2026-12-06-03 - config.schema.json deviceDefaults has no additionalProperties: false typo'd keys silently dropped
+**Status:** queued
+**Source:** codebase-audit 2026-12-06 (Pi cron)
+**Issue:** Haglerd/homebridge-ratgdo-forceclose#88
+**Acceptance:** After fix, `deviceDefaults` schema includes ` additionalProperties : false`; saving a config with an unknown key (e.g., `TTCSeconds` instead of `TTCseconds`) produces a schema validation error in the HB UI.
+**Notes:** `config.schema.json`. Lines 170-210: the `deviceDefaults` object schema defines five allowed properties but has no `additionalProperties: false`. A user who typos a key (e.g. `TTCSeconds`, `occupancyduration`) passes schema validation, their setting is silently filtered out by the `allowed` array in `pushManagedSettings` (index.js:574), and they get no feedback that the key was dropped.
+
+### [P3] codebase-audit-2026-12-06-04 - waitForRatgdoReady: commsLag ternary dead else-branch : 0 is unreachable
+**Status:** queued
+**Source:** codebase-audit 2026-12-06 (Pi cron)
+**Issue:** Haglerd/homebridge-ratgdo-forceclose#89
+**Acceptance:** After fix, `commsLag` is computed as a simple subtraction `Date.now() - httpUpAt` with no ternary, and the change is verified by grep finding no `httpUpAt == null ?` on that line.
+**Notes:** `index.js`. index.js line 918: `const commsLag = httpUpAt == null ? (Date.now() - httpUpAt) : 0` is computed immediately inside `if (httpUpAt == null) ` (line 919). The else-branch value `0` is unreachable dead code. The ternary guard is redundant because the outer `if` already ensures `httpUpAt` is not null.
+
+### [P3] codebase-audit-2026-12-06-05 - smoke.test.js engines.node regex / (18 20 22)/ will fail or mislead after Node 22 EOL rotation
+**Status:** queued
+**Source:** codebase-audit 2026-12-06 (Pi cron)
+**Issue:** Haglerd/homebridge-ratgdo-forceclose#90
+**Acceptance:** After fix, the engines.node assertion uses a future-proof check (e.g., `/\ \d+\.\d+/`) that does not encode specific LTS line numbers, so dropping EOL entries from engines.node does not require a simultaneous test update.
+**Notes:** `tests/smoke.test.js`. Line 23: `assert.match(pkg.engines.node, /\ (18 20 22)/, ...)`. Node 18 and 20 are already EOL (filed for removal); Node 22 EOLs April 2027. Each time an EOL line is removed from engines.node the test must be manually updated or it starts failing for the wrong reason. The check couples CI correctness to LTS rotation timing.
+
+### [P3] codebase-audit-2026-12-06-06 - handleTargetDoorStateSet OPEN path fires POST even when door is already Open no already-open guard
+**Status:** queued
+**Source:** codebase-audit 2026-12-06 (Pi cron)
+**Issue:** Haglerd/homebridge-ratgdo-forceclose#91
+**Acceptance:** After fix, `handleTargetDoorStateSet` returns early without POSTing when `this.lastDoorState === 'Open'`, mirroring the already-Closed skip-guard in `runForceClose`.
+**Notes:** `index.js`. index.js lines 294-301: the OPEN path unconditionally calls `postSetGdoMulti( garageDoorState: 1 )`. The CLOSE path has an explicit `if (status.garageDoorState === 'Closed') return; ` pre-flight in `runForceClose`. If a user drags the slider back to OPEN while the door is already open (or if any external code calls the setter), a gratuitous firmware write fires. Asymmetric with the close guard.
+
+### [P3] codebase-audit-2026-12-06-07 - smoke.test.js engines.homebridge assertion only checks for ' 2.0' presence stale beta tag undetected by CI
+**Status:** queued
+**Source:** codebase-audit 2026-12-06 (Pi cron)
+**Issue:** Haglerd/homebridge-ratgdo-forceclose#92
+**Acceptance:** After fix, the assertion additionally verifies no `-beta` or pre-release suffix is present in the homebridge engine range, e.g. `assert.doesNotMatch(pkg.engines.homebridge, /beta alpha rc/)`.
+**Notes:** `tests/smoke.test.js`. Line 22: `assert.match(pkg.engines.homebridge, /\ 2\.0/, ...)`. The actual value ` 1.8.0 2.0.0-beta.0 ` matches and passes, but the stale `-beta.0` suffix goes undetected. CI would not catch a regression where the range is updated to a new pre-release tag. The assertion only checks for '2.0 is listed', not 'no pre-release suffix'.
+
+### [P3] codebase-audit-2026-12-06-08 - config.schema.json ratgdoHost declares format:uri but description promises auto-added http:// prefix conflict
+**Status:** queued
+**Source:** codebase-audit 2026-12-06 (Pi cron)
+**Issue:** Haglerd/homebridge-ratgdo-forceclose#93
+**Acceptance:** After fix, `ratgdoHost` either removes ` format : uri ` (relying on the description to guide input) or uses ` format : uri-reference ` / ` format : hostname ` that accepts bare IPs, so a user entering `192.168.1.50` does not receive a schema-validation error.
+**Notes:** `config.schema.json`. Line 20: ` format : uri `. A URI requires a scheme; bare IPs like `192.168.1.50` fail strict URI validation. The description on the same property says 'The http:// prefix is added automatically if you omit it'. HB UI deployments that enforce JSON Schema `format` keywords would reject the bare-IP input before the plugin's `normalizeHost` ever sees it, contradicting the documented behavior.
+
+### [P3] codebase-audit-2026-12-06-09 - config.schema.json layout shows forceCloseHoldMs unconditionally even when useForceClose=false makes it irrele
+**Status:** queued
+**Source:** codebase-audit 2026-12-06 (Pi cron)
+**Issue:** Haglerd/homebridge-ratgdo-forceclose#94
+**Acceptance:** After fix, the `forceCloseHoldMs` layout entry includes a `condition` expression (e.g., ` condition : model.useForceClose == false `) so it is hidden when `useForceClose` is OFF.
+**Notes:** `config.schema.json`. Line 231: ` items : useForceClose , forceCloseHoldMs , presentAsGarageDoor , cooldownMs `. The layout has no `condition` gates. When a user sets `useForceClose=false` to run the legacy obstFromStatus path, `forceCloseHoldMs` remains visible and editable even though it is entirely ignored by that code path, inviting confusion. No `condition` key is used anywhere in the schema layout (confirmed by grep).
+
+### [P3] codebase-audit-2026-12-06-10 - smoke.test.js does not validate layout item keys against schema property names typos would go undetected
+**Status:** queued
+**Source:** codebase-audit 2026-12-06 (Pi cron)
+**Issue:** Haglerd/homebridge-ratgdo-forceclose#95
+**Acceptance:** After fix, the smoke test flattens all string values from `schema.layout * .items` and asserts each one (excluding dot-path deviceDefaults entries) exists as a key in `schema.schema.properties`.
+**Notes:** `tests/smoke.test.js`. tests/smoke.test.js verifies `schema.schema.required` and `schema.schema.properties` but never inspects `schema.layout`. A misspelled item in layout (e.g. ` statusPollIntervallMs `) would pass all current CI checks and silently render as a blank/missing field in the HB configuration UI. The layout section (config.schema.json lines 213-276) references 20+ property names with no automated correctness check.
