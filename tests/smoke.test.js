@@ -20,6 +20,9 @@ assert.strictEqual(pkg.name, 'homebridge-ratgdo-forceclose', 'package name uncha
 assert.match(pkg.version, /^\d+\.\d+\.\d+/, 'version is semver');
 assert.ok(pkg.engines, 'engines field present');
 assert.match(pkg.engines.homebridge, /\^2\.0/, 'engines.homebridge declares HB 2.0 compatibility');
+// A pre-release suffix (2.0.0-beta.0, -alpha, -rc) in the range is a leftover
+// from before the stable release and admits builds nobody should run.
+assert.doesNotMatch(pkg.engines.homebridge, /\d-[0-9A-Za-z]/, 'engines.homebridge has no pre-release suffix');
 assert.match(pkg.engines.node, /\^(18|20|22)/, 'engines.node declares supported LTS line');
 assert.ok(pkg.main, 'main entry present');
 assert.strictEqual(pkg.main, 'index.js', 'main entry is index.js');
