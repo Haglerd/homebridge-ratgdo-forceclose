@@ -2,6 +2,19 @@
 
 All notable changes to this plugin are documented in this file. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.1] — 2026-12-11
+
+### Fixed
+
+- **The npm package contained the whole repository** (development tooling, tests, queue notes) because `package.json` had no `files` list. The package now contains only `index.js`, `config.schema.json`, `README.md`, `CHANGELOG.md`, `LICENSE` and `shortcut/README.md`. (#55)
+- **A failed background status poll was logged as "Pre-flight status read failed; proceeding with full sequence"**, as if a force-close were running. Only the real pre-flight read says that now; other reads are logged as "Status read failed during <what was reading>". (#54)
+- The startup line said polling runs "for sensors" when it also (or only) drives the door tile; it now lists what is polled for. (#56)
+- Config UI: the `statusPollIntervalMs` description said polling only runs when a sensor is enabled and that it backs off on errors. It also runs for the door tile, and there is no back-off. (#58)
+
+### Notes
+
+- Text and packaging only. Nothing changes what the plugin sends to the door or when.
+
 ## [1.5.0] — 2026-12-11
 
 Backlog cleanup from the code audits. Nothing in this release changes what the plugin sends to the door in the default forceClose mode, or when it accepts or ignores a command.
