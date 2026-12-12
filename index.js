@@ -18,10 +18,17 @@ const SETGDO_POST_TIMEOUT_MS = 5000;
 // and not repeated, and the device answers it just before it restarts or
 // drops WiFi, so a slow reply is worth waiting for.
 const COMMAND_POST_TIMEOUT_MS = 5000;
+// Response timeout for an ordinary GET /status.json (getStatusJson: the
+// status poll, the pre-flight read and the door-state monitoring loops).
+const STATUS_READ_TIMEOUT_MS = 3000;
 // How often waitForRatgdoReady probes /status.json while ratgdo comes back
 // from a flash-write reboot. Faster than the 500ms door-state polls: it is
 // waiting for the device to answer at all, not for the door to move.
 const READY_PROBE_INTERVAL_MS = 250;
+// Response timeout for each of those probes. Shorter than an ordinary
+// status read: during the reboot most probes go unanswered, and each one
+// that hangs holds up the next.
+const READY_PROBE_TIMEOUT_MS = 2000;
 // How long after a close request the door may take to report Closing when
 // nothing delays it (the opener reacts ~1–2s after a press; the rest is
 // margin for slow status reads).
@@ -963,7 +970,7 @@ class RatgdoForceCloseAccessory {
       const res = await this.httpRequestWithAuth(`${this.ratgdoHost}/status.json`, {
         method: 'GET',
         headers: { 'Connection': 'close' },
-        timeoutMs: 3000,
+        timeoutMs: STATUS_READ_TIMEOUT_MS,
       });
       return JSON.parse(res.body);
     } catch (err) {
@@ -1050,7 +1057,7 @@ class RatgdoForceCloseAccessory {
         const res = await this.httpRequestWithAuth(`${this.ratgdoHost}/status.json`, {
           method: 'GET',
           headers: { 'Connection': 'close' },
-          timeoutMs: 2000,
+          timeoutMs: READY_PROBE_TIMEOUT_MS,
         });
 
         let status = null;
