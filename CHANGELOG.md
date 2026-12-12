@@ -2,6 +2,21 @@
 
 All notable changes to this plugin are documented in this file. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.2] — 2026-12-11
+
+Code tidy-up from the audit backlog. Nothing in this release changes what the plugin sends to the door, when it sends it, or when it accepts or ignores a tap.
+
+### Changed
+
+- **Supported Node.js versions are now 22, 24 and 26.** Node 18 and 20 are end-of-life and are no longer declared or tested. (#38)
+- Internal clean-up with no change in behaviour: duplicated tap handling, retry and status-mapping code merged; timing values given names (same values); dead code removed; misleading comments and log text corrected. (#28, #29, #31, #32, #33, #36, #37, #39, #40, #43, #45, #47, #48, #49, #57, #59, #60, #61, #62, #63)
+- ESLint added to the checks. (#51)
+
+### Fixed
+
+- **Managed device settings typed by hand into `config.json` with a bad number** (out of range or fractional) were sent to the ratgdo as typed. They are now pulled into the range the settings screen enforces, with a warning in the log; a non-numeric value is not sent. (#50)
+- A response containing a non-English character split across two network chunks is now decoded correctly.
+
 ## [1.5.1] — 2026-12-11
 
 ### Fixed

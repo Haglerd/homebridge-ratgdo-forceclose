@@ -1,7 +1,7 @@
 {
   "name": "homebridge-ratgdo-forceclose",
   "displayName": "Ratgdo Force Close",
-  "version": "1.5.1",
+  "version": "1.5.2",
   "scripts": {
     "lint": "eslint .",
     "test": "node tests/smoke.test.js"
