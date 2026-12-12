@@ -1360,39 +1360,6 @@ function buildDigestAuthHeaderFromCached(cached, username, method, uri) {
   return 'Digest ' + parts.join(', ');
 }
 
-// Minimal RFC 2617 / 7616 Digest auth header builder (qop=auth, MD5).
-// Sufficient for ratgdo's web auth.
-function buildDigestAuthHeader(wwwAuth, username, password, method, uri) {
-  const crypto = require('crypto');
-  const params = parseAuthHeaderParams(wwwAuth);
-  const realm = params.realm || '';
-  const nonce = params.nonce || '';
-  const qop = (params.qop || 'auth').split(',')[0].trim();
-  const opaque = params.opaque;
-  const algorithm = (params.algorithm || 'MD5').toUpperCase();
-
-  const md5 = (s) => crypto.createHash('md5').update(s).digest('hex');
-  const ha1 = md5(`${username}:${realm}:${password}`);
-  const ha2 = md5(`${method}:${uri}`);
-  const cnonce = crypto.randomBytes(8).toString('hex');
-  const nc = '00000001';
-  const response = md5(`${ha1}:${nonce}:${nc}:${cnonce}:${qop}:${ha2}`);
-
-  const parts = [
-    `username="${username}"`,
-    `realm="${realm}"`,
-    `nonce="${nonce}"`,
-    `uri="${uri}"`,
-    `algorithm=${algorithm}`,
-    `qop=${qop}`,
-    `nc=${nc}`,
-    `cnonce="${cnonce}"`,
-    `response="${response}"`,
-  ];
-  if (opaque) parts.push(`opaque="${opaque}"`);
-  return 'Digest ' + parts.join(', ');
-}
-
 function parseAuthHeaderParams(header) {
   const out = {};
   const re = /(\w+)\s*=\s*(?:"([^"]*)"|([^,]*))/g;

@@ -3,6 +3,7 @@
   "displayName": "Ratgdo Force Close",
   "version": "1.5.1",
   "scripts": {
+    "lint": "eslint .",
     "test": "node tests/smoke.test.js"
   },
   "description": "HomeKit GarageDoorOpener for ratgdo-controlled Security+ 1.0 garage doors that ignores false photo-eye obstructions. Sends a single forceClose POST to the ratgdo, which performs the wall-button hold-to-close override on the device side. Requires the Haglerd/homekit-ratgdo32 firmware fork.",
@@ -40,5 +41,8 @@
   "bugs": {
     "url": "https://github.com/Haglerd/homebridge-ratgdo-forceclose/issues"
   },
-  "homepage": "https://github.com/Haglerd/homebridge-ratgdo-forceclose#readme"
+  "homepage": "https://github.com/Haglerd/homebridge-ratgdo-forceclose#readme",
+  "devDependencies": {
+    "eslint": "^9.39.5"
+  }
 }
