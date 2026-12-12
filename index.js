@@ -21,6 +21,10 @@ const COMMAND_POST_TIMEOUT_MS = 5000;
 // Response timeout for an ordinary GET /status.json (getStatusJson: the
 // status poll, the pre-flight read and the door-state monitoring loops).
 const STATUS_READ_TIMEOUT_MS = 3000;
+// How often the door state is read while a close is being watched: the
+// forceClose monitor, the legacy close-start check and the legacy wait for
+// Closed all use this one interval.
+const DOOR_STATE_POLL_INTERVAL_MS = 500;
 // How often waitForRatgdoReady probes /status.json while ratgdo comes back
 // from a flash-write reboot. Faster than the 500ms door-state polls: it is
 // waiting for the device to answer at all, not for the door to move.
@@ -717,7 +721,6 @@ class RatgdoForceCloseAccessory {
       // transition so the log shows exactly when each phase happens. The
       // motor's first response usually shows up at ~T+10s (after press 2 +
       // its own TTC); door physically Closed around T+22s.
-      const POLL_INTERVAL_MS = 500;
       const MAX_WAIT_MS = this.forceCloseMonitorWindowMs();
       const SETTLE_AFTER_CLOSED_MS = 1000;
       let lastState = startState;
@@ -733,7 +736,7 @@ class RatgdoForceCloseAccessory {
       let wasOpening = startState === 'Opening';
 
       while (Date.now() - t0 < MAX_WAIT_MS) {
-        await sleep(POLL_INTERVAL_MS);
+        await sleep(DOOR_STATE_POLL_INTERVAL_MS);
         const s = await this.getStatusJson('force-close monitoring');
         if (!s) continue;
         const state = s.garageDoorState;
@@ -903,7 +906,6 @@ class RatgdoForceCloseAccessory {
   async waitForDoorClosed() {
     const start = Date.now();
     const deadline = start + this.closeWaitMs;
-    const probeIntervalMs = 500;
     let lastLoggedState = null;
     while (Date.now() < deadline) {
       try {
@@ -917,7 +919,7 @@ class RatgdoForceCloseAccessory {
           return true;
         }
       } catch (err) { /* keep probing */ }
-      await sleep(probeIntervalMs);
+      await sleep(DOOR_STATE_POLL_INTERVAL_MS);
     }
     return false;
   }
@@ -942,12 +944,11 @@ class RatgdoForceCloseAccessory {
   // maxWaitMs (the caller adds the TTC delay in effect for this run).
   async verifyCloseStarted(maxWaitMs = CLOSE_START_BASE_MS) {
     const start = Date.now();
-    const probeIntervalMs = 500;
     while (Date.now() - start < maxWaitMs) {
       try {
         const status = await this.getStatusJson('close-start check');
         if (!status) {
-          await sleep(probeIntervalMs);
+          await sleep(DOOR_STATE_POLL_INTERVAL_MS);
           continue;
         }
         if (status.garageDoorState === 'Closing' || status.garageDoorState === 'Closed') {
@@ -955,7 +956,7 @@ class RatgdoForceCloseAccessory {
           return true;
         }
       } catch (err) { /* keep probing */ }
-      await sleep(probeIntervalMs);
+      await sleep(DOOR_STATE_POLL_INTERVAL_MS);
     }
     return false;
   }
