@@ -387,9 +387,10 @@ class RatgdoForceCloseAccessory {
   // open via /setgdo garageDoorState=1.
   async handleTargetDoorStateSet(value) {
     if (value === Characteristic.TargetDoorState.CLOSED) {
-      // Reuse handleOnSet's busy/cooldown/forceClose path — it does the
+      // Same busy/cooldown/forceClose path as the switch tap — it does the
       // right thing whether useForceClose is on or off.
-      return this.handleOnSet(true);
+      this.triggerForceClose();
+      return;
     }
     if (value === Characteristic.TargetDoorState.OPEN) {
       try {
@@ -427,8 +428,17 @@ class RatgdoForceCloseAccessory {
     return false;
   }
 
+  // Momentary Switch On onSet — switching On runs the force-close.
   async handleOnSet(value) {
     if (!value) return;
+    this.triggerForceClose();
+  }
+
+  // Start a force-close if the gate allows it. Called by both tiles: the
+  // switch (handleOnSet) and the garage-door slider
+  // (handleTargetDoorStateSet). Returns at once; the sequence runs in the
+  // background and clears the busy flag when it ends.
+  triggerForceClose() {
     if (!this.acceptTrigger(TRIGGERS.forceClose)) return;
 
     // runForceClose resolves for failures it has already logged (POST
