@@ -830,7 +830,7 @@ class RatgdoForceCloseAccessory {
       }
 
       this.log.info('Step 2/3: garageDoorState → 0 (close — no flash write)');
-      await this.postSetGdoWithRetry('garageDoorState', 0);
+      await this.postSetGdoWithRetry({ garageDoorState: 0 });
 
       // Verify the close actually started — ratgdo's 200 OK only confirms
       // the HTTP request landed; the firmware can crash mid-sequence
@@ -890,7 +890,7 @@ class RatgdoForceCloseAccessory {
         const pairs = { [this.settingKey]: restoreValue };
         if (willBundleTtc) pairs.TTCseconds = originalTtc;
         this.log.info(`Step 3/3: ${describePairs(pairs)} (bundled flash write — restoring pre-flight values)`);
-        await this.postSetGdoWithRetry(this.settingKey, restoreValue, willBundleTtc ? { TTCseconds: originalTtc } : null);
+        await this.postSetGdoWithRetry(pairs);
         flashApplied = false;
       } else {
         this.log.info(`Step 3/3 SKIPPED: nothing changed in this sequence, nothing to restore`);
@@ -905,7 +905,7 @@ class RatgdoForceCloseAccessory {
         if (willBundleTtc) pairs.TTCseconds = originalTtc;
         this.log.warn(`Restoring ${describePairs(pairs)} after error`);
         try {
-          await this.postSetGdoWithRetry(this.settingKey, restoreValue, willBundleTtc ? { TTCseconds: originalTtc } : null);
+          await this.postSetGdoWithRetry(pairs);
         } catch (err) {
           this.log.error(
             `CRITICAL: failed to restore ${describePairs(pairs)}: ${err.message}. ` +
@@ -996,10 +996,6 @@ class RatgdoForceCloseAccessory {
     }
   }
 
-  async postSetGdo(key, value) {
-    return this.postSetGdoMulti({ [key]: value });
-  }
-
   // POST multiple key=value pairs to /setgdo in a single request. ratgdo's
   // setgdo handler iterates server.args() and only calls ESP8266_SAVE_CONFIG()
   // ONCE at the end of the loop (verified in homekit-ratgdo32 web.cpp), so
@@ -1025,11 +1021,10 @@ class RatgdoForceCloseAccessory {
     });
   }
 
-  // postSetGdo with one retry on transient connection errors. Used for
-  // Step 2 (close) and the bundled restore POST. Optional `extraPairs`
-  // object lets the restore call also bundle TTCseconds in the same flash.
-  async postSetGdoWithRetry(key, value, extraPairs) {
-    const pairs = extraPairs ? { [key]: value, ...extraPairs } : { [key]: value };
+  // postSetGdoMulti with one retry on transient connection errors. Used
+  // for Step 2 (close) and the bundled restore POST. Takes the same `pairs`
+  // object as postSetGdoMulti; the retry sends the identical pairs again.
+  async postSetGdoWithRetry(pairs) {
     try {
       return await this.postSetGdoMulti(pairs);
     } catch (err) {
