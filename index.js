@@ -48,6 +48,11 @@ const DOOR_TRAVEL_ALLOWANCE_MS = 17000;
 // Floor for the force-close monitoring window (the value used before the
 // window was derived from forceCloseHoldMs).
 const FORCE_CLOSE_MONITOR_MIN_MS = 30000;
+// Pause between seeing Closed and reporting success on the forceClose path.
+// Fixed, and deliberately not the configurable postCloseSettleMs (default
+// 8s): that one protects the legacy path's restore POST, a flash write, and
+// the forceClose path sends nothing after the door has closed.
+const FORCE_CLOSE_SETTLE_MS = 1000;
 // After a Reconnect HomeKit request the ratgdo cycles its WiFi and is
 // unreachable for 5–10s. Status polling stays paused for the configured
 // cooldown, but never less than the WiFi-cycle window and never so long
@@ -722,7 +727,6 @@ class RatgdoForceCloseAccessory {
       // motor's first response usually shows up at ~T+10s (after press 2 +
       // its own TTC); door physically Closed around T+22s.
       const MAX_WAIT_MS = this.forceCloseMonitorWindowMs();
-      const SETTLE_AFTER_CLOSED_MS = 1000;
       let lastState = startState;
       let observedClosing = false;
       let doorClosed = false;
@@ -758,7 +762,7 @@ class RatgdoForceCloseAccessory {
       let outcome;
       if (doorClosed) {
         outcome = 'closed';
-        await sleep(SETTLE_AFTER_CLOSED_MS);
+        await sleep(FORCE_CLOSE_SETTLE_MS);
         this.log.info(`Force-close: SUCCESS — door Closed after ${totalS}s${observedClosing ? '' : ' (no Closing state observed; door may have closed quickly)'}`);
       } else if (stoppedOnly) {
         outcome = 'stopped';
