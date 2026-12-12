@@ -32,6 +32,12 @@ const DOOR_TRAVEL_ALLOWANCE_MS = 17000;
 // Floor for the force-close monitoring window (the value used before the
 // window was derived from forceCloseHoldMs).
 const FORCE_CLOSE_MONITOR_MIN_MS = 30000;
+// After a Reconnect HomeKit request the ratgdo cycles its WiFi and is
+// unreachable for 5–10s. Status polling stays paused for the configured
+// cooldown, but never less than the WiFi-cycle window and never so long
+// that the door tile goes stale well after the device is back.
+const RECONNECT_HK_MIN_HOLD_MS = 10000;
+const RECONNECT_HK_MAX_HOLD_MS = 30000;
 
 let Service, Characteristic;
 
@@ -471,7 +477,7 @@ class RatgdoForceCloseAccessory {
         // even if the user picked a short cooldown for re-trigger
         // purposes, but capped at 30s so polling doesn't stay frozen
         // longer than the device actually needs.
-        const holdMs = Math.max(10000, Math.min(this.reconnectHKCooldownMs, 30000));
+        const holdMs = Math.max(RECONNECT_HK_MIN_HOLD_MS, Math.min(this.reconnectHKCooldownMs, RECONNECT_HK_MAX_HOLD_MS));
         setTimeout(() => {
           this.reconnectHKBusy = false;
         }, holdMs);
