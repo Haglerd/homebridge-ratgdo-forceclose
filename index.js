@@ -13,6 +13,11 @@ const PLUGIN_VERSION = require('./package.json').version;
 // also for forceClose, whose button hold runs after the reply — so this
 // does not need to scale with forceCloseHoldMs.
 const SETGDO_POST_TIMEOUT_MS = 5000;
+// Response timeout for the one-shot command POSTs, /reboot and
+// /reconnectHomeKit. Longer than a status read's: the command is sent once
+// and not repeated, and the device answers it just before it restarts or
+// drops WiFi, so a slow reply is worth waiting for.
+const COMMAND_POST_TIMEOUT_MS = 5000;
 // How often waitForRatgdoReady probes /status.json while ratgdo comes back
 // from a flash-write reboot. Faster than the 500ms door-state polls: it is
 // waiting for the device to answer at all, not for the door to move.
@@ -435,7 +440,7 @@ class RatgdoForceCloseAccessory {
     await this.httpRequestWithAuth(url, {
       method: 'POST',
       headers: { 'Connection': 'close', 'Content-Length': '0' },
-      timeoutMs: 5000,
+      timeoutMs: COMMAND_POST_TIMEOUT_MS,
     });
     this.cachedAuth = null;
   }
@@ -510,7 +515,7 @@ class RatgdoForceCloseAccessory {
     await this.httpRequestWithAuth(url, {
       method: 'POST',
       headers: { 'Connection': 'close', 'Content-Length': '0' },
-      timeoutMs: 5000,
+      timeoutMs: COMMAND_POST_TIMEOUT_MS,
     });
   }
 
