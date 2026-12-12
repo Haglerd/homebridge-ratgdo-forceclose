@@ -122,7 +122,7 @@ The traditional workaround is to walk to the garage and **hold** the wall contro
 - Tested on Liftmaster Security+ 1.0 with `Haglerd/homekit-ratgdo32` v3.4.4-forceclose.21.
 - Should work on Security+ 2.0 too but has not been verified.
 
-**Runtime** — Homebridge 1.8+ (or 2.0 beta) and Node.js 18 / 20 / 22 / 24.
+**Runtime** — Homebridge 1.8+ (or 2.0 beta) and Node.js 22 / 24 / 26.
 
 ## Safety warning
 

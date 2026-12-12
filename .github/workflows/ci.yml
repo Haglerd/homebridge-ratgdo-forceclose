@@ -16,11 +16,10 @@ jobs:
     runs-on: ubuntu-latest
 
     strategy:
-      # Run on Node 18, 20, and 22 — the package.json engines field declares
-      # >=18, so all three should pass. Catches accidental use of newer-Node
-      # syntax or APIs that wouldn't run on a Pi still on Node 18 LTS.
+      # Run on every Node line the package.json engines field declares
+      # (22, 24, 26), so an install on any of them is known to work.
       matrix:
-        node-version: ['18', '20', '22']
+        node-version: ['22', '24', '26']
 
     steps:
       - name: Checkout
