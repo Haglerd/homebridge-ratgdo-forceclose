@@ -38,6 +38,12 @@ const FORCE_CLOSE_MONITOR_MIN_MS = 30000;
 // that the door tile goes stale well after the device is back.
 const RECONNECT_HK_MIN_HOLD_MS = 10000;
 const RECONNECT_HK_MAX_HOLD_MS = 30000;
+// The momentary switches (force close, Reboot, Reconnect HomeKit) flip
+// themselves back to Off. A tap that is refused (cooldown, already running,
+// no host) resets after the longer delay, so the tile visibly bounces back;
+// a tap that ran resets shortly after its request has finished.
+const SWITCH_REFUSED_RESET_MS = 800;
+const SWITCH_DONE_RESET_MS = 500;
 
 let Service, Characteristic;
 
@@ -335,17 +341,17 @@ class RatgdoForceCloseAccessory {
     if (since < this.cooldownMs) {
       const remain = Math.ceil((this.cooldownMs - since) / 1000);
       this.log.warn(`Cooldown active, ${remain}s remaining. Ignoring.`);
-      this.resetSwitch(800);
+      this.resetSwitch(SWITCH_REFUSED_RESET_MS);
       return;
     }
     if (this.busy) {
       this.log.warn('Force close already in progress. Ignoring.');
-      this.resetSwitch(800);
+      this.resetSwitch(SWITCH_REFUSED_RESET_MS);
       return;
     }
     if (!this.ratgdoHost) {
       this.log.error('ratgdoHost not configured. Aborting.');
-      this.resetSwitch(800);
+      this.resetSwitch(SWITCH_REFUSED_RESET_MS);
       return;
     }
 
@@ -362,7 +368,7 @@ class RatgdoForceCloseAccessory {
       .catch((err) => this.log.error('Force close error:', err.message))
       .finally(() => {
         this.busy = false;
-        this.resetSwitch(500);
+        this.resetSwitch(SWITCH_DONE_RESET_MS);
       });
   }
 
@@ -384,17 +390,17 @@ class RatgdoForceCloseAccessory {
     if (since < this.rebootCooldownMs) {
       const remain = Math.ceil((this.rebootCooldownMs - since) / 1000);
       this.log.warn(`Reboot cooldown active, ${remain}s remaining. Ignoring.`);
-      this.resetRebootSwitch(800);
+      this.resetRebootSwitch(SWITCH_REFUSED_RESET_MS);
       return;
     }
     if (this.rebootBusy) {
       this.log.warn('Reboot already in progress. Ignoring.');
-      this.resetRebootSwitch(800);
+      this.resetRebootSwitch(SWITCH_REFUSED_RESET_MS);
       return;
     }
     if (!this.ratgdoHost) {
       this.log.error('ratgdoHost not configured. Aborting reboot.');
-      this.resetRebootSwitch(800);
+      this.resetRebootSwitch(SWITCH_REFUSED_RESET_MS);
       return;
     }
 
@@ -405,7 +411,7 @@ class RatgdoForceCloseAccessory {
       .catch((err) => this.log.error('Reboot error:', err.message))
       .finally(() => {
         this.rebootBusy = false;
-        this.resetRebootSwitch(500);
+        this.resetRebootSwitch(SWITCH_DONE_RESET_MS);
       });
   }
 
@@ -444,17 +450,17 @@ class RatgdoForceCloseAccessory {
     if (since < this.reconnectHKCooldownMs) {
       const remain = Math.ceil((this.reconnectHKCooldownMs - since) / 1000);
       this.log.warn(`Reconnect-HomeKit cooldown active, ${remain}s remaining. Ignoring.`);
-      this.resetReconnectHKSwitch(800);
+      this.resetReconnectHKSwitch(SWITCH_REFUSED_RESET_MS);
       return;
     }
     if (this.reconnectHKBusy) {
       this.log.warn('Reconnect-HomeKit already in progress. Ignoring.');
-      this.resetReconnectHKSwitch(800);
+      this.resetReconnectHKSwitch(SWITCH_REFUSED_RESET_MS);
       return;
     }
     if (!this.ratgdoHost) {
       this.log.error('ratgdoHost not configured. Aborting reconnect-HomeKit.');
-      this.resetReconnectHKSwitch(800);
+      this.resetReconnectHKSwitch(SWITCH_REFUSED_RESET_MS);
       return;
     }
 
@@ -472,7 +478,7 @@ class RatgdoForceCloseAccessory {
         // device that's mid-WiFi-cycle, hammering it with retries
         // during the 5–10s outage. Holding until cooldown elapses (or
         // 10s minimum) gives the device time to come back cleanly.
-        this.resetReconnectHKSwitch(500);
+        this.resetReconnectHKSwitch(SWITCH_DONE_RESET_MS);
         // Bounded [10s, 30s]: at least 10s for the WiFi-cycle window
         // even if the user picked a short cooldown for re-trigger
         // purposes, but capped at 30s so polling doesn't stay frozen
