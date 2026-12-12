@@ -65,6 +65,18 @@ const RECONNECT_HK_MAX_HOLD_MS = 30000;
 // a tap that ran resets shortly after its request has finished.
 const SWITCH_REFUSED_RESET_MS = 800;
 const SWITCH_DONE_RESET_MS = 500;
+// The door states ratgdo reports as garageDoorState in /status.json, each
+// with the name of the HomeKit CurrentDoorState value it is shown as
+// (OPEN=0, CLOSED=1, OPENING=2, CLOSING=3, STOPPED=4). This is the one list
+// of valid states: anything else — "Unknown" while the device's door
+// comms are still starting, a missing field — is not a door state.
+const DOOR_STATE_TO_HK = Object.freeze({
+  Open: 'OPEN',
+  Closed: 'CLOSED',
+  Opening: 'OPENING',
+  Closing: 'CLOSING',
+  Stopped: 'STOPPED',
+});
 
 let Service, Characteristic;
 
@@ -1048,7 +1060,6 @@ class RatgdoForceCloseAccessory {
   async waitForRatgdoReady() {
     const start = Date.now();
     const deadline = start + this.interStepMaxWaitMs;
-    const validStates = ['Open', 'Closed', 'Opening', 'Closing', 'Stopped'];
     let attempts = 0;
     let httpUpAt = null;
 
@@ -1066,7 +1077,7 @@ class RatgdoForceCloseAccessory {
 
         const state = status && status.garageDoorState;
 
-        if (state && validStates.includes(state)) {
+        if (isDoorState(state)) {
           const total = Date.now() - start;
           if (httpUpAt !== null) {
             const commsLag = Date.now() - httpUpAt;
@@ -1146,19 +1157,19 @@ class RatgdoForceCloseAccessory {
 
 // ---------- helpers ----------
 
+// True for the five door states ratgdo reports (the keys of
+// DOOR_STATE_TO_HK). Own keys only, so a string such as "constructor" does
+// not pass.
+function isDoorState(state) {
+  return typeof state === 'string' && Object.prototype.hasOwnProperty.call(DOOR_STATE_TO_HK, state);
+}
+
 // Map ratgdo's garageDoorState string to HomeKit CurrentDoorState enum.
-// CurrentDoorState values: OPEN=0, CLOSED=1, OPENING=2, CLOSING=3, STOPPED=4.
 function mapDoorStateToHK(state) {
-  switch (state) {
-    case 'Open': return Characteristic.CurrentDoorState.OPEN;
-    case 'Closed': return Characteristic.CurrentDoorState.CLOSED;
-    case 'Opening': return Characteristic.CurrentDoorState.OPENING;
-    case 'Closing': return Characteristic.CurrentDoorState.CLOSING;
-    case 'Stopped': return Characteristic.CurrentDoorState.STOPPED;
-    // Unknown / null / pre-init — assume Open so iOS doesn't show
-    // "Closed" prematurely; will get corrected on first poll.
-    default: return Characteristic.CurrentDoorState.OPEN;
-  }
+  // Unknown / null / pre-init — assume Open so iOS doesn't show
+  // "Closed" prematurely; will get corrected on first poll.
+  const hkName = isDoorState(state) ? DOOR_STATE_TO_HK[state] : 'OPEN';
+  return Characteristic.CurrentDoorState[hkName];
 }
 
 // Set a service's HomeKit-displayed name with maximum compatibility.

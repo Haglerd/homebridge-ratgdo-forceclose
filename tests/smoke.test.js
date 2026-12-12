@@ -939,11 +939,15 @@ asyncTests.push(async () => {
   assert.strictEqual(log.lines.length, linesBefore, 'ready on the first probe logs nothing');
 });
 asyncTests.push(async () => {
-  // Unreachable once, then ready straight away.
-  const { acc, log } = makeAccessory({ useForceClose: false });
-  attachFakeDevice(acc, { script: [null, { garageDoorState: 'Closed' }] });
-  await acc.waitForRatgdoReady();
-  assert.ok(log.has('info', /ratgdo ready \(door=Closed\) after 2 probes/));
+  // Unreachable once, then ready straight away — for each of the five door
+  // states ratgdo reports.
+  await Promise.all(['Open', 'Closed', 'Opening', 'Closing', 'Stopped'].map(async (state) => {
+    const { acc, log } = makeAccessory({ useForceClose: false });
+    const dev = attachFakeDevice(acc, { script: [null, { garageDoorState: state }] });
+    await acc.waitForRatgdoReady();
+    assert.strictEqual(dev.gets, 2, `door=${state} counts as ready`);
+    assert.ok(log.has('info', new RegExp(`ratgdo ready \\(door=${state}\\) after 2 probes`)));
+  }));
 });
 asyncTests.push(async () => {
   // Never ready: gives up after interStepMaxWaitMs, with a warning.
