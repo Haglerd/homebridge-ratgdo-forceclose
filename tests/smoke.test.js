@@ -636,6 +636,24 @@ asyncTests.push(async () => {
   assert.deepStrictEqual(Object.keys(dev.posts[0]).sort(), schemaKeys.slice().sort(), 'every schema deviceDefaults key is pushed, and nothing else');
 });
 
+// --- Managed device settings: bad hand-typed numbers are corrected, good ones untouched ---
+asyncTests.push(async () => {
+  const good = makeAccessory({ deviceDefaults: { TTCseconds: 5, occupancyDuration: '600', lightHomeKit: true, LEDidle: 2 } });
+  const goodDev = attachFakeDevice(good.acc, { status: { garageDoorState: 'Closed' } });
+  await good.acc.pushManagedSettings();
+  assert.deepStrictEqual(goodDev.posts[0], { TTCseconds: 5, occupancyDuration: 600, lightHomeKit: true, LEDidle: 2 }, 'valid managed settings are sent as given');
+
+  const bad = makeAccessory({ deviceDefaults: { TTCseconds: -1, occupancyDuration: 5.7, LEDidle: 5, motionHomeKit: false } });
+  const badDev = attachFakeDevice(bad.acc, { status: { garageDoorState: 'Closed' } });
+  await bad.acc.pushManagedSettings();
+  assert.deepStrictEqual(badDev.posts[0], { TTCseconds: 0, occupancyDuration: 30, motionHomeKit: false, LEDidle: 2 }, 'out-of-range and fractional managed settings are pulled into range');
+
+  const junk = makeAccessory({ deviceDefaults: { TTCseconds: 'abc' } });
+  const junkDev = attachFakeDevice(junk.acc, { status: { garageDoorState: 'Closed' } });
+  await junk.acc.pushManagedSettings();
+  assert.strictEqual(junkDev.posts.length, 0, 'a non-numeric managed setting is not sent');
+});
+
 // --- /setgdo POSTs carry an explicit timeout ---
 asyncTests.push(async () => {
   const { acc } = makeAccessory({});

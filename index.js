@@ -666,7 +666,20 @@ class RatgdoForceCloseAccessory {
     const pairs = {};
     for (const k of allowed) {
       const v = this.deviceDefaults[k];
-      if (v !== undefined && v !== null && v !== '') pairs[k] = v;
+      if (v === undefined || v === null || v === '') continue;
+      const range = MANAGED_INT_RANGES[k];
+      if (!range) { pairs[k] = v; continue; }
+      // Same ranges as config.schema.json; a hand-edited config.json is the
+      // only way an out-of-range or fractional value gets here.
+      const n = clampInt(v, range[0], range[1], null);
+      if (n === null) {
+        this.log.warn(`Managed setting ${k}=${JSON.stringify(v)} is not a number; not sending it.`);
+        continue;
+      }
+      if (String(n) !== String(v)) {
+        this.log.warn(`Managed setting ${k}=${JSON.stringify(v)} is not a whole number in ${range[0]}-${range[1]}; sending ${n}.`);
+      }
+      pairs[k] = n;
     }
     if (Object.keys(pairs).length === 0) {
       this.log.info('Manage device settings: enabled but no values set; skipping push.');
@@ -1230,6 +1243,13 @@ function md5(s) {
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
 }
+
+// Allowed range of each integer setting that pushManagedSettings may send.
+const MANAGED_INT_RANGES = {
+  TTCseconds: [0, 30],
+  occupancyDuration: [30, 3600],
+  LEDidle: [0, 2],
+};
 
 function clampInt(v, min, max, fallback) {
   const n = Number.parseInt(v, 10);
