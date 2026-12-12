@@ -1126,7 +1126,6 @@ class RatgdoForceCloseAccessory {
 // Map ratgdo's garageDoorState string to HomeKit CurrentDoorState enum.
 // CurrentDoorState values: OPEN=0, CLOSED=1, OPENING=2, CLOSING=3, STOPPED=4.
 function mapDoorStateToHK(state) {
-  if (!Characteristic) return 0;
   switch (state) {
     case 'Open': return Characteristic.CurrentDoorState.OPEN;
     case 'Closed': return Characteristic.CurrentDoorState.CLOSED;
