@@ -71,6 +71,39 @@ const SWITCH_DONE_RESET_MS = 500;
 // (OPEN=0, CLOSED=1, OPENING=2, CLOSING=3, STOPPED=4). This is the one list
 // of valid states: anything else — "Unknown" while the device's door
 // comms are still starting, a missing field — is not a door state.
+// The three momentary triggers. Each has its own busy flag, time of the
+// last accepted tap, cooldown and switch service on the accessory (named
+// here by property), and its own wording for a refused tap. Used by
+// acceptTrigger.
+const TRIGGERS = Object.freeze({
+  forceClose: {
+    busyProp: 'busy',
+    lastAtProp: 'lastFiredAt',
+    cooldownProp: 'cooldownMs',
+    serviceProp: 'switchService',
+    cooldownLabel: 'Cooldown',
+    busyMessage: 'Force close already in progress. Ignoring.',
+    noHostMessage: 'ratgdoHost not configured. Aborting.',
+  },
+  reboot: {
+    busyProp: 'rebootBusy',
+    lastAtProp: 'lastRebootAt',
+    cooldownProp: 'rebootCooldownMs',
+    serviceProp: 'rebootService',
+    cooldownLabel: 'Reboot cooldown',
+    busyMessage: 'Reboot already in progress. Ignoring.',
+    noHostMessage: 'ratgdoHost not configured. Aborting reboot.',
+  },
+  reconnectHK: {
+    busyProp: 'reconnectHKBusy',
+    lastAtProp: 'lastReconnectHKAt',
+    cooldownProp: 'reconnectHKCooldownMs',
+    serviceProp: 'reconnectHKService',
+    cooldownLabel: 'Reconnect-HomeKit cooldown',
+    busyMessage: 'Reconnect-HomeKit already in progress. Ignoring.',
+    noHostMessage: 'ratgdoHost not configured. Aborting reconnect-HomeKit.',
+  },
+});
 const DOOR_STATE_TO_HK = Object.freeze({
   Open: 'OPEN',
   Closed: 'CLOSED',
@@ -368,29 +401,35 @@ class RatgdoForceCloseAccessory {
     }
   }
 
+  // Gate shared by the three momentary triggers (see TRIGGERS). Refuses a
+  // tap, in this order, when the trigger's cooldown is still running, when
+  // it is already in progress, or when no ratgdoHost is configured: the
+  // reason is logged, the switch is reset and false is returned. Otherwise
+  // the trigger is marked busy and its cooldown clock started — before
+  // returning, so a second tap arriving right behind is refused — and true
+  // is returned. Clearing the busy flag afterwards is the caller's job.
+  acceptTrigger(trigger) {
+    const cooldownMs = this[trigger.cooldownProp];
+    const since = Date.now() - this[trigger.lastAtProp];
+    if (since < cooldownMs) {
+      const remain = Math.ceil((cooldownMs - since) / 1000);
+      this.log.warn(`${trigger.cooldownLabel} active, ${remain}s remaining. Ignoring.`);
+    } else if (this[trigger.busyProp]) {
+      this.log.warn(trigger.busyMessage);
+    } else if (!this.ratgdoHost) {
+      this.log.error(trigger.noHostMessage);
+    } else {
+      this[trigger.busyProp] = true;
+      this[trigger.lastAtProp] = Date.now();
+      return true;
+    }
+    this.resetMomentarySwitch(this[trigger.serviceProp], SWITCH_REFUSED_RESET_MS);
+    return false;
+  }
+
   async handleOnSet(value) {
     if (!value) return;
-
-    const since = Date.now() - this.lastFiredAt;
-    if (since < this.cooldownMs) {
-      const remain = Math.ceil((this.cooldownMs - since) / 1000);
-      this.log.warn(`Cooldown active, ${remain}s remaining. Ignoring.`);
-      this.resetMomentarySwitch(this.switchService, SWITCH_REFUSED_RESET_MS);
-      return;
-    }
-    if (this.busy) {
-      this.log.warn('Force close already in progress. Ignoring.');
-      this.resetMomentarySwitch(this.switchService, SWITCH_REFUSED_RESET_MS);
-      return;
-    }
-    if (!this.ratgdoHost) {
-      this.log.error('ratgdoHost not configured. Aborting.');
-      this.resetMomentarySwitch(this.switchService, SWITCH_REFUSED_RESET_MS);
-      return;
-    }
-
-    this.busy = true;
-    this.lastFiredAt = Date.now();
+    if (!this.acceptTrigger(TRIGGERS.forceClose)) return;
 
     // runForceClose resolves for failures it has already logged (POST
     // failed, door never moved, ...), so only announce completion when it
@@ -419,32 +458,13 @@ class RatgdoForceCloseAccessory {
     }, delayMs);
   }
 
-  // v1.1.0 — Reboot switch handler. Mirrors handleOnSet's structure: cooldown
-  // gate, busy gate, host-configured gate, then async runReboot in the
-  // background while the switch auto-resets.
+  // v1.1.0 — Reboot switch handler. Same shape as handleOnSet: the shared
+  // acceptTrigger gate (cooldown, busy, host configured), then async
+  // runReboot in the background while the switch auto-resets.
   async handleRebootOnSet(value) {
     if (!value) return;
+    if (!this.acceptTrigger(TRIGGERS.reboot)) return;
 
-    const since = Date.now() - this.lastRebootAt;
-    if (since < this.rebootCooldownMs) {
-      const remain = Math.ceil((this.rebootCooldownMs - since) / 1000);
-      this.log.warn(`Reboot cooldown active, ${remain}s remaining. Ignoring.`);
-      this.resetMomentarySwitch(this.rebootService, SWITCH_REFUSED_RESET_MS);
-      return;
-    }
-    if (this.rebootBusy) {
-      this.log.warn('Reboot already in progress. Ignoring.');
-      this.resetMomentarySwitch(this.rebootService, SWITCH_REFUSED_RESET_MS);
-      return;
-    }
-    if (!this.ratgdoHost) {
-      this.log.error('ratgdoHost not configured. Aborting reboot.');
-      this.resetMomentarySwitch(this.rebootService, SWITCH_REFUSED_RESET_MS);
-      return;
-    }
-
-    this.rebootBusy = true;
-    this.lastRebootAt = Date.now();
     this.runReboot()
       .then(() => this.log.info('Reboot command sent. ratgdo will be unavailable for ~30s.'))
       .catch((err) => this.log.error('Reboot error:', err.message))
@@ -470,32 +490,14 @@ class RatgdoForceCloseAccessory {
     this.cachedAuth = null;
   }
 
-  // v1.3.0 — Reconnect HomeKit switch handler. Mirrors handleRebootOnSet:
-  // cooldown gate, busy gate, host-configured gate, then async runReconnectHK
-  // in the background while the switch auto-resets.
+  // v1.3.0 — Reconnect HomeKit switch handler. Same shape as
+  // handleRebootOnSet: the shared acceptTrigger gate (cooldown, busy, host
+  // configured), then async runReconnectHK in the background while the
+  // switch auto-resets.
   async handleReconnectHKOnSet(value) {
     if (!value) return;
+    if (!this.acceptTrigger(TRIGGERS.reconnectHK)) return;
 
-    const since = Date.now() - this.lastReconnectHKAt;
-    if (since < this.reconnectHKCooldownMs) {
-      const remain = Math.ceil((this.reconnectHKCooldownMs - since) / 1000);
-      this.log.warn(`Reconnect-HomeKit cooldown active, ${remain}s remaining. Ignoring.`);
-      this.resetMomentarySwitch(this.reconnectHKService, SWITCH_REFUSED_RESET_MS);
-      return;
-    }
-    if (this.reconnectHKBusy) {
-      this.log.warn('Reconnect-HomeKit already in progress. Ignoring.');
-      this.resetMomentarySwitch(this.reconnectHKService, SWITCH_REFUSED_RESET_MS);
-      return;
-    }
-    if (!this.ratgdoHost) {
-      this.log.error('ratgdoHost not configured. Aborting reconnect-HomeKit.');
-      this.resetMomentarySwitch(this.reconnectHKService, SWITCH_REFUSED_RESET_MS);
-      return;
-    }
-
-    this.reconnectHKBusy = true;
-    this.lastReconnectHKAt = Date.now();
     this.runReconnectHK()
       .then(() => this.log.info('Reconnect-HomeKit command sent. WiFi will cycle and HomeSpan will re-attach within ~10s.'))
       .catch((err) => this.log.error('Reconnect-HomeKit error:', err.message))
