@@ -698,7 +698,7 @@ class RatgdoForceCloseAccessory {
       const SETTLE_AFTER_CLOSED_MS = 1000;
       let lastState = startState;
       let observedClosing = false;
-      let closedAt = null;
+      let doorClosed = false;
       // A forceClose sent while the door is still opening only stops it
       // (current firmware: one press, no second press, door left Stopped).
       // That is the firmware doing what it should, not a failed close, so
@@ -721,7 +721,7 @@ class RatgdoForceCloseAccessory {
           this.log.info(`Force-close: +${elapsed}s — door=${lastState} → ${state}`);
           lastState = state;
           if (state === 'Closing') observedClosing = true;
-          if (state === 'Closed') { closedAt = Date.now(); break; }
+          if (state === 'Closed') { doorClosed = true; break; }
           if (state === 'Opening' && startState === 'unknown' && !observedClosing) wasOpening = true;
         }
       }
@@ -729,7 +729,7 @@ class RatgdoForceCloseAccessory {
       const totalS = ((Date.now() - t0) / 1000).toFixed(1);
       const stoppedOnly = wasOpening && !observedClosing && lastState === 'Stopped';
       let outcome;
-      if (closedAt) {
+      if (doorClosed) {
         outcome = 'closed';
         await sleep(SETTLE_AFTER_CLOSED_MS);
         this.log.info(`Force-close: SUCCESS — door Closed after ${totalS}s${observedClosing ? '' : ' (no Closing state observed; door may have closed quickly)'}`);
