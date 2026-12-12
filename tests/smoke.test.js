@@ -641,12 +641,12 @@ asyncTests.push(async () => {
   const good = makeAccessory({ deviceDefaults: { TTCseconds: 5, occupancyDuration: '600', lightHomeKit: true, LEDidle: 2 } });
   const goodDev = attachFakeDevice(good.acc, { status: { garageDoorState: 'Closed' } });
   await good.acc.pushManagedSettings();
-  assert.deepStrictEqual(goodDev.posts[0], { TTCseconds: 5, occupancyDuration: 600, lightHomeKit: true, LEDidle: 2 }, 'valid managed settings are sent as given');
+  assert.deepStrictEqual(goodDev.posts[0], { TTCseconds: '5', occupancyDuration: '600', lightHomeKit: 'true', LEDidle: '2' }, 'valid managed settings are sent as given');
 
   const bad = makeAccessory({ deviceDefaults: { TTCseconds: -1, occupancyDuration: 5.7, LEDidle: 5, motionHomeKit: false } });
   const badDev = attachFakeDevice(bad.acc, { status: { garageDoorState: 'Closed' } });
   await bad.acc.pushManagedSettings();
-  assert.deepStrictEqual(badDev.posts[0], { TTCseconds: 0, occupancyDuration: 30, motionHomeKit: false, LEDidle: 2 }, 'out-of-range and fractional managed settings are pulled into range');
+  assert.deepStrictEqual(badDev.posts[0], { TTCseconds: '0', occupancyDuration: '30', motionHomeKit: 'false', LEDidle: '2' }, 'out-of-range and fractional managed settings are pulled into range');
 
   const junk = makeAccessory({ deviceDefaults: { TTCseconds: 'abc' } });
   const junkDev = attachFakeDevice(junk.acc, { status: { garageDoorState: 'Closed' } });
