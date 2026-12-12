@@ -1007,15 +1007,25 @@ asyncTests.push(async () => {
 // --- Response bodies that arrive in pieces (loopback server) ---
 asyncTests.push(async () => {
   const http = require('http');
+  // The second request's body is cut in the middle of the two-byte "é".
+  const whole = Buffer.from('{"garageDoorState":"Open","note":"déjà vu"}');
+  const midChar = whole.indexOf(0xc3) + 1;
+  let requests = 0;
   const server = http.createServer((req, res) => {
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.write('{"garageDoorState":"Op');
-    setTimeout(() => res.end('en","note":"déjà vu"}'), 30);
+    if (++requests === 1) {
+      res.write('{"garageDoorState":"Op');
+      setTimeout(() => res.end('en","note":"déjà vu"}'), 30);
+    } else {
+      res.write(whole.subarray(0, midChar));
+      setTimeout(() => res.end(whole.subarray(midChar)), 30);
+    }
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   try {
     const { acc } = makeAccessory({ ratgdoHost: `http://127.0.0.1:${server.address().port}` });
     assert.deepStrictEqual(await acc.getStatusJson(), { garageDoorState: 'Open', note: 'déjà vu' }, 'a body sent in two chunks is read whole');
+    assert.deepStrictEqual(await acc.getStatusJson(), { garageDoorState: 'Open', note: 'déjà vu' }, 'a character split across two chunks is decoded whole');
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }

@@ -1281,9 +1281,13 @@ function httpRequest(urlStr, { method = 'GET', headers = {}, body = null, timeou
     if (body != null) opts.headers['Content-Length'] = Buffer.byteLength(body);
 
     const req = lib.request(opts, (res) => {
-      let data = '';
-      res.on('data', (c) => (data += c));
+      // Keep the raw chunks and decode them once at the end: no string is
+      // rebuilt per chunk, and a multi-byte character split across two
+      // chunks is decoded whole.
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
       res.on('end', () => {
+        const data = Buffer.concat(chunks).toString();
         if (res.statusCode === 401) {
           const err = new Error(`HTTP 401 from ${urlStr}`);
           err.is401 = true;
