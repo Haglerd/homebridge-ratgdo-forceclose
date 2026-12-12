@@ -535,10 +535,13 @@ class RatgdoForceCloseAccessory {
     });
   }
 
-  // v1.1.0 — periodic status polling for Obstruction + Motion sensors.
-  // Skips while the force-close or reboot is busy (no point polling during
-  // a flash-write recovery window). Backs off 2x on transient errors so we
-  // don't pile load on ratgdo when it's already struggling.
+  // v1.1.0 — periodic status polling for the door tile and the Obstruction
+  // and Motion sensors. Skips while a force-close, reboot or HomeKit
+  // reconnect is busy (no point polling during a flash-write recovery
+  // window). A failed read does not slow the loop down: it is logged by
+  // getStatusJson and the next read follows at the normal interval. Only a
+  // poll that throws unexpectedly is followed by a doubled delay (see
+  // scheduleNextPoll).
   startStatusPolling() {
     const polledFor = [
       this.presentAsGarageDoor && 'door tile',
@@ -552,13 +555,9 @@ class RatgdoForceCloseAccessory {
         this.scheduleNextPoll(this.statusPollIntervalMs);
         return;
       }
-      try {
-        const status = await this.getStatusJson('status poll');
-        if (status) this.applyStatusToSensors(status);
-        this.scheduleNextPoll(this.statusPollIntervalMs);
-      } catch (err) {
-        this.scheduleNextPoll(this.statusPollIntervalMs * 2);
-      }
+      const status = await this.getStatusJson('status poll');
+      if (status) this.applyStatusToSensors(status);
+      this.scheduleNextPoll(this.statusPollIntervalMs);
     };
 
     this._pollTickFn = tick;
@@ -567,18 +566,19 @@ class RatgdoForceCloseAccessory {
 
   scheduleNextPoll(delayMs) {
     if (this.statusPollTimer) clearTimeout(this.statusPollTimer);
-    // Wrap the async tick in a sync catch — under HB 2.0's stricter Node
+    // Catch anything the async tick throws — under HB 2.0's stricter Node
     // 22 default an unhandled promise rejection inside a setTimeout
-    // callback will crash the child bridge. Belt-and-suspenders even
-    // though tick() already has its own try/catch.
+    // callback will crash the child bridge. The tick has no try/catch of
+    // its own (a failed status read is not an exception there), so this is
+    // the one place an unexpected error in a poll is handled.
     this.statusPollTimer = setTimeout(() => {
       Promise.resolve()
         .then(() => this._pollTickFn())
         .catch((err) => {
           try { this.log.warn(`Status poll tick crashed: ${err && err.message}`); } catch (e) { /* ignore */ }
           // Recurring schedule survives the crash — schedule the next tick
-          // with the backoff interval so we don't hammer ratgdo if it's
-          // returning errors.
+          // at twice the interval so a poll that keeps throwing does not
+          // run at full rate.
           this.scheduleNextPoll(this.statusPollIntervalMs * 2);
         });
     }, delayMs);
@@ -912,17 +912,16 @@ class RatgdoForceCloseAccessory {
     const deadline = start + this.closeWaitMs;
     let lastLoggedState = null;
     while (Date.now() < deadline) {
-      try {
-        const status = await this.getStatusJson('waiting for Closed');
-        if (status && status.garageDoorState !== lastLoggedState) {
-          lastLoggedState = status.garageDoorState;
-          this.log.info(`  → ${Math.floor((Date.now() - start) / 1000)}s: door=${status.garageDoorState}`);
-        }
-        if (status && status.garageDoorState === 'Closed') {
-          this.log.info(`  → ratgdo confirms door is Closed (after ${Date.now() - start}ms)`);
-          return true;
-        }
-      } catch (err) { /* keep probing */ }
+      // A failed read comes back as null and is simply tried again.
+      const status = await this.getStatusJson('waiting for Closed');
+      if (status && status.garageDoorState !== lastLoggedState) {
+        lastLoggedState = status.garageDoorState;
+        this.log.info(`  → ${Math.floor((Date.now() - start) / 1000)}s: door=${status.garageDoorState}`);
+      }
+      if (status && status.garageDoorState === 'Closed') {
+        this.log.info(`  → ratgdo confirms door is Closed (after ${Date.now() - start}ms)`);
+        return true;
+      }
       await sleep(DOOR_STATE_POLL_INTERVAL_MS);
     }
     return false;
@@ -949,17 +948,12 @@ class RatgdoForceCloseAccessory {
   async verifyCloseStarted(maxWaitMs = CLOSE_START_BASE_MS) {
     const start = Date.now();
     while (Date.now() - start < maxWaitMs) {
-      try {
-        const status = await this.getStatusJson('close-start check');
-        if (!status) {
-          await sleep(DOOR_STATE_POLL_INTERVAL_MS);
-          continue;
-        }
-        if (status.garageDoorState === 'Closing' || status.garageDoorState === 'Closed') {
-          this.log.info(`  → ratgdo confirms door is ${status.garageDoorState} (after ${Date.now() - start}ms)`);
-          return true;
-        }
-      } catch (err) { /* keep probing */ }
+      // A failed read comes back as null and is simply tried again.
+      const status = await this.getStatusJson('close-start check');
+      if (status && (status.garageDoorState === 'Closing' || status.garageDoorState === 'Closed')) {
+        this.log.info(`  → ratgdo confirms door is ${status.garageDoorState} (after ${Date.now() - start}ms)`);
+        return true;
+      }
       await sleep(DOOR_STATE_POLL_INTERVAL_MS);
     }
     return false;
@@ -967,9 +961,11 @@ class RatgdoForceCloseAccessory {
 
   // Read ratgdo's /status.json. Used by the pre-flight check to decide
   // which steps of the force-close sequence to skip, by the status poll
-  // and by the monitoring loops. Returns null on failure (the pre-flight
-  // caller then proceeds with the full sequence as a fallback). `context`
-  // names the caller in the failure log.
+  // and by the monitoring loops. Never throws: any failure (connection
+  // error, timeout, HTTP error, unparseable body) is logged here and comes
+  // back as null, so callers test the result and need no try/catch (the
+  // pre-flight caller then proceeds with the full sequence as a fallback).
+  // `context` names the caller in the failure log.
   async getStatusJson(context = 'status read') {
     try {
       const res = await this.httpRequestWithAuth(`${this.ratgdoHost}/status.json`, {
