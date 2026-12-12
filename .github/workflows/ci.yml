@@ -16,11 +16,10 @@ jobs:
     runs-on: ubuntu-latest
 
     strategy:
-      # Run on Node 18, 20, and 22 — the package.json engines field declares
-      # >=18, so all three should pass. Catches accidental use of newer-Node
-      # syntax or APIs that wouldn't run on a Pi still on Node 18 LTS.
+      # Run on every Node line the package.json engines field declares
+      # (22, 24, 26), so an install on any of them is known to work.
       matrix:
-        node-version: ['18', '20', '22']
+        node-version: ['22', '24', '26']
 
     steps:
       - name: Checkout
@@ -61,6 +60,12 @@ jobs:
         run: |
           npm pack --dry-run --json > /tmp/pack.json
           node -e "const f=require('/tmp/pack.json')[0].files.map(x=>x.path);const bad=f.filter(p=>/^(\.claude|\.github|tests|docs|tools)\/|^(CLAUDE|QUEUE)\.md$/.test(p));if(bad.length||f.length>12){console.error('unexpected files in package:',bad,'count',f.length);process.exit(1)}console.log('package files:',f.join(', '))"
+
+      - name: Install dev dependencies (ESLint)
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
 
       - name: Smoke tests
         run: npm test

@@ -68,7 +68,7 @@
         "default": 8000,
         "minimum": 0,
         "maximum": 60000,
-        "description": "After the door confirms Closed, the plugin waits this long before firing the Step 3 restore POST. Gives ratgdo's firmware a moment to settle before another flash-write that may crash/reboot it. 8s default; lower for snappier sequences, higher if you see restore POSTs failing."
+        "description": "After the door confirms Closed, the plugin waits this long before firing the Step 3 restore POST. Gives ratgdo's firmware a moment to settle before another flash-write that may crash/reboot it. 8s default; lower for snappier sequences, higher if you see restore POSTs failing. Legacy mode only: the default forceClose mode has no restore POST, pauses a fixed 1s after Closed, and does not read this value."
       },
       "bundleTtcZero": {
         "title": "Bundle TTCseconds=0 with obstFromStatus flash",

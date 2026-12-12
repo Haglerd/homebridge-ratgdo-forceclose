@@ -122,7 +122,7 @@ The traditional workaround is to walk to the garage and **hold** the wall contro
 - Tested on Liftmaster Security+ 1.0 with `Haglerd/homekit-ratgdo32` v3.4.4-forceclose.21.
 - Should work on Security+ 2.0 too but has not been verified.
 
-**Runtime** — Homebridge 1.8+ (or 2.0 beta) and Node.js 18 / 20 / 22 / 24.
+**Runtime** — Homebridge 1.8+ (or 2.0 beta) and Node.js 22 / 24 / 26.
 
 ## Safety warning
 
@@ -277,7 +277,7 @@ Leave any `deviceDefaults.*` field unset to NOT push that setting; the plugin on
 | `normalValue` | boolean | `false` | FALLBACK ONLY — the plugin reads the current value pre-flight and restores it; this default is consulted only if the pre-flight read fails entirely. |
 | `bundleTtcZero` | boolean | `true` | Bundle `TTCseconds=0` into the same flash POST as `obstFromStatus` to skip the warning-beep window. Costs zero extra reboots. |
 | `closeWaitMs` | integer | `60000` | Max wait for the door to reach Closed between Step 2 and Step 3 (CEILING, not a fixed sleep — plugin polls every 500ms and proceeds the moment the door is Closed). Range `1000`–`180000`. |
-| `postCloseSettleMs` | integer | `8000` | Settle time after Closed before firing the Step 3 restore POST. Range `0`–`60000`. |
+| `postCloseSettleMs` | integer | `8000` | Settle time after Closed before firing the Step 3 restore POST. Range `0`–`60000`. Not read in forceClose mode, which has no restore POST and pauses a fixed 1s after Closed. |
 | `interStepMaxWaitMs` | integer | `45000` | Max wait for ratgdo to be FULLY ready (HTTP responding AND `garageDoorState` non-Unknown) between Step 1 and Step 2. Range `1000`–`90000`. |
 
 ## How it works
