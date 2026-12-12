@@ -375,17 +375,17 @@ class RatgdoForceCloseAccessory {
     if (since < this.cooldownMs) {
       const remain = Math.ceil((this.cooldownMs - since) / 1000);
       this.log.warn(`Cooldown active, ${remain}s remaining. Ignoring.`);
-      this.resetSwitch(SWITCH_REFUSED_RESET_MS);
+      this.resetMomentarySwitch(this.switchService, SWITCH_REFUSED_RESET_MS);
       return;
     }
     if (this.busy) {
       this.log.warn('Force close already in progress. Ignoring.');
-      this.resetSwitch(SWITCH_REFUSED_RESET_MS);
+      this.resetMomentarySwitch(this.switchService, SWITCH_REFUSED_RESET_MS);
       return;
     }
     if (!this.ratgdoHost) {
       this.log.error('ratgdoHost not configured. Aborting.');
-      this.resetSwitch(SWITCH_REFUSED_RESET_MS);
+      this.resetMomentarySwitch(this.switchService, SWITCH_REFUSED_RESET_MS);
       return;
     }
 
@@ -402,14 +402,19 @@ class RatgdoForceCloseAccessory {
       .catch((err) => this.log.error('Force close error:', err.message))
       .finally(() => {
         this.busy = false;
-        this.resetSwitch(SWITCH_DONE_RESET_MS);
+        this.resetMomentarySwitch(this.switchService, SWITCH_DONE_RESET_MS);
       });
   }
 
-  resetSwitch(delayMs) {
+  // Flip a momentary switch back to Off after delayMs. Shared by the
+  // force-close, Reboot and Reconnect HomeKit switches. Does nothing when
+  // the service does not exist — the force-close switch is absent when the
+  // accessory is presented as a garage door.
+  resetMomentarySwitch(service, delayMs) {
+    if (!service) return;
     setTimeout(() => {
       try {
-        this.switchService.updateCharacteristic(Characteristic.On, false);
+        service.updateCharacteristic(Characteristic.On, false);
       } catch (e) { /* ignore */ }
     }, delayMs);
   }
@@ -424,17 +429,17 @@ class RatgdoForceCloseAccessory {
     if (since < this.rebootCooldownMs) {
       const remain = Math.ceil((this.rebootCooldownMs - since) / 1000);
       this.log.warn(`Reboot cooldown active, ${remain}s remaining. Ignoring.`);
-      this.resetRebootSwitch(SWITCH_REFUSED_RESET_MS);
+      this.resetMomentarySwitch(this.rebootService, SWITCH_REFUSED_RESET_MS);
       return;
     }
     if (this.rebootBusy) {
       this.log.warn('Reboot already in progress. Ignoring.');
-      this.resetRebootSwitch(SWITCH_REFUSED_RESET_MS);
+      this.resetMomentarySwitch(this.rebootService, SWITCH_REFUSED_RESET_MS);
       return;
     }
     if (!this.ratgdoHost) {
       this.log.error('ratgdoHost not configured. Aborting reboot.');
-      this.resetRebootSwitch(SWITCH_REFUSED_RESET_MS);
+      this.resetMomentarySwitch(this.rebootService, SWITCH_REFUSED_RESET_MS);
       return;
     }
 
@@ -445,17 +450,8 @@ class RatgdoForceCloseAccessory {
       .catch((err) => this.log.error('Reboot error:', err.message))
       .finally(() => {
         this.rebootBusy = false;
-        this.resetRebootSwitch(SWITCH_DONE_RESET_MS);
+        this.resetMomentarySwitch(this.rebootService, SWITCH_DONE_RESET_MS);
       });
-  }
-
-  resetRebootSwitch(delayMs) {
-    if (!this.rebootService) return;
-    setTimeout(() => {
-      try {
-        this.rebootService.updateCharacteristic(Characteristic.On, false);
-      } catch (e) { /* ignore */ }
-    }, delayMs);
   }
 
   // POST /reboot. Per homekit-ratgdo docs the endpoint is auth-exempt, but
@@ -484,17 +480,17 @@ class RatgdoForceCloseAccessory {
     if (since < this.reconnectHKCooldownMs) {
       const remain = Math.ceil((this.reconnectHKCooldownMs - since) / 1000);
       this.log.warn(`Reconnect-HomeKit cooldown active, ${remain}s remaining. Ignoring.`);
-      this.resetReconnectHKSwitch(SWITCH_REFUSED_RESET_MS);
+      this.resetMomentarySwitch(this.reconnectHKService, SWITCH_REFUSED_RESET_MS);
       return;
     }
     if (this.reconnectHKBusy) {
       this.log.warn('Reconnect-HomeKit already in progress. Ignoring.');
-      this.resetReconnectHKSwitch(SWITCH_REFUSED_RESET_MS);
+      this.resetMomentarySwitch(this.reconnectHKService, SWITCH_REFUSED_RESET_MS);
       return;
     }
     if (!this.ratgdoHost) {
       this.log.error('ratgdoHost not configured. Aborting reconnect-HomeKit.');
-      this.resetReconnectHKSwitch(SWITCH_REFUSED_RESET_MS);
+      this.resetMomentarySwitch(this.reconnectHKService, SWITCH_REFUSED_RESET_MS);
       return;
     }
 
@@ -512,7 +508,7 @@ class RatgdoForceCloseAccessory {
         // device that's mid-WiFi-cycle, hammering it with retries
         // during the 5–10s outage. Holding until cooldown elapses (or
         // 10s minimum) gives the device time to come back cleanly.
-        this.resetReconnectHKSwitch(SWITCH_DONE_RESET_MS);
+        this.resetMomentarySwitch(this.reconnectHKService, SWITCH_DONE_RESET_MS);
         // Bounded [10s, 30s]: at least 10s for the WiFi-cycle window
         // even if the user picked a short cooldown for re-trigger
         // purposes, but capped at 30s so polling doesn't stay frozen
@@ -522,15 +518,6 @@ class RatgdoForceCloseAccessory {
           this.reconnectHKBusy = false;
         }, holdMs);
       });
-  }
-
-  resetReconnectHKSwitch(delayMs) {
-    if (!this.reconnectHKService) return;
-    setTimeout(() => {
-      try {
-        this.reconnectHKService.updateCharacteristic(Characteristic.On, false);
-      } catch (e) { /* ignore */ }
-    }, delayMs);
   }
 
   // POST /reconnectHomeKit. Firmware cycles WiFi, HomeSpan re-attaches

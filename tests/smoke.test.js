@@ -1167,8 +1167,8 @@ serialTests.push(async () => {
     await acc.handleTargetDoorStateSet(7);
     assert.deepStrictEqual([runs, dev.bodies.length], [1, 1], 'any other value is ignored');
 
-    // There is no momentary switch in this mode: reset timers, if any, are harmless.
-    assert.doesNotThrow(() => timers.forEach((t) => t.cb()));
+    // There is no momentary switch in this mode, so no reset timer is armed.
+    assert.deepStrictEqual(delaysOf(timers), [], 'no switch-reset timers in garage-door mode');
     for (const svc of services) assert.strictEqual(onUpdates(svc).length, 0, 'no On characteristic is pushed in garage-door mode');
   });
 });
