@@ -613,6 +613,10 @@ asyncTests.push(async () => {
     assert.match(seen[1].auth, /nc=00000001/);
     assert.match(seen[2].auth, /nc=00000002/, 'nonce count increments on reuse');
     assert.match(seen[2].auth, /opaque="xyz"/, 'opaque echoed');
+    assert.strictEqual(acc.cachedAuth.ha1, md5('admin:ratgdo:secret'), 'HA1 is kept with the cached challenge');
+    assert.deepStrictEqual(await acc.getStatusJson(), { garageDoorState: 'Open' }, 'third read, again on the cached nonce');
+    assert.match(seen[3].auth, /nc=00000003/);
+    assert.strictEqual(seen.length, 4, 'no new challenge needed: the server accepted the reused HA1');
     assert.strictEqual(seen[1].origin, host, 'Origin header matches the device URL');
     assert.ok(log.has('warn', /algorithm=SHA-256.*only implements MD5/), 'non-MD5 challenge is called out in the log');
   } finally {

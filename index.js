@@ -1,5 +1,6 @@
 'use strict';
 
+const crypto = require('crypto');
 const http = require('http');
 const https = require('https');
 const { URL } = require('url');
@@ -1109,7 +1110,7 @@ class RatgdoForceCloseAccessory {
     // Fast path: reuse cached nonce if we have one.
     if (this.cachedAuth && this.username && this.password) {
       this.cachedAuth.nc++;
-      const auth = buildDigestAuthHeaderFromCached(this.cachedAuth, this.username, this.password, method, uri);
+      const auth = buildDigestAuthHeaderFromCached(this.cachedAuth, this.username, method, uri);
       const optsAuth = { ...opts, headers: { ...(opts.headers || {}), Authorization: auth } };
       try {
         return await httpRequest(urlStr, optsAuth);
@@ -1136,14 +1137,19 @@ class RatgdoForceCloseAccessory {
       if (challengeAlgorithm !== 'MD5') {
         this.log.warn(`Digest challenge asks for algorithm=${challengeAlgorithm}, but this plugin only implements MD5 (what ratgdo uses); answering with MD5 — authentication will probably be rejected.`);
       }
+      const realm = params.realm || '';
       this.cachedAuth = {
-        realm: params.realm || '',
+        realm,
         nonce: params.nonce || '',
         qop: (params.qop || 'auth').split(',')[0].trim(),
         opaque: params.opaque,
         nc: 1,
+        // HA1 depends only on the credentials and the realm, so it is
+        // hashed once per challenge and reused for every request that
+        // reuses the nonce. Dropped with the rest of the cache.
+        ha1: md5(`${this.username}:${realm}:${this.password}`),
       };
-      const auth = buildDigestAuthHeaderFromCached(this.cachedAuth, this.username, this.password, method, uri);
+      const auth = buildDigestAuthHeaderFromCached(this.cachedAuth, this.username, method, uri);
       const opts2 = { ...opts, headers: { ...(opts.headers || {}), Authorization: auth } };
       return httpRequest(urlStr, opts2);
     }
@@ -1207,6 +1213,10 @@ function normalizeHost(host, warn) {
     }
   } catch (e) { /* not parseable — keep as entered; requests will report "Invalid URL" */ }
   return h;
+}
+
+function md5(s) {
+  return crypto.createHash('md5').update(s).digest('hex');
 }
 
 function sleep(ms) {
@@ -1304,21 +1314,20 @@ function httpRequest(urlStr, { method = 'GET', headers = {}, body = null, timeou
 // Lets us skip the unauthed→401→authed dance after the first successful
 // auth, halving the number of HTTP requests we send to ratgdo per
 // force-close sequence. The caller is responsible for incrementing
-// cached.nc before calling.
+// cached.nc before calling. cached.ha1 is MD5(username:realm:password),
+// worked out when the challenge was cached.
 //
 // Only MD5 is implemented (it is what ratgdo's web server uses), so the
 // header always declares algorithm=MD5 to match the hash actually sent,
 // whatever the challenge named.
-function buildDigestAuthHeaderFromCached(cached, username, password, method, uri) {
-  const crypto = require('crypto');
+function buildDigestAuthHeaderFromCached(cached, username, method, uri) {
   const realm = cached.realm || '';
   const nonce = cached.nonce || '';
   const qop = cached.qop || 'auth';
   const opaque = cached.opaque;
   const algorithm = 'MD5';
 
-  const md5 = (s) => crypto.createHash('md5').update(s).digest('hex');
-  const ha1 = md5(`${username}:${realm}:${password}`);
+  const ha1 = cached.ha1;
   const ha2 = md5(`${method}:${uri}`);
   const cnonce = crypto.randomBytes(8).toString('hex');
   const nc = (cached.nc || 1).toString(16).padStart(8, '0');
