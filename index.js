@@ -1026,7 +1026,6 @@ class RatgdoForceCloseAccessory {
     const validStates = ['Open', 'Closed', 'Opening', 'Closing', 'Stopped'];
     let attempts = 0;
     let httpUpAt = null;
-    let httpUpLogged = false;
 
     while (Date.now() < deadline) {
       attempts++;
@@ -1053,9 +1052,8 @@ class RatgdoForceCloseAccessory {
           return;
         }
 
-        if (httpUpAt === null) httpUpAt = Date.now();
-        if (!httpUpLogged) {
-          httpUpLogged = true;
+        if (httpUpAt === null) {
+          httpUpAt = Date.now();
           this.log.info(`  → HTTP up after ${Date.now() - start}ms but GDO-comms not yet (door=${state || 'no-status'}); continuing to poll`);
         }
       } catch (err) {
