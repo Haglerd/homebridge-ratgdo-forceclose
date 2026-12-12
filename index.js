@@ -1123,13 +1123,6 @@ class RatgdoForceCloseAccessory {
 
 // ---------- helpers ----------
 
-// Set a service's HomeKit-displayed name with maximum compatibility.
-// Newer iOS (13+) reads Characteristic.ConfiguredName for service tiles in a
-// multi-service accessory; older iOS reads Characteristic.Name. Setting only
-// one means iOS may still fall back to the accessory's name (so every tile
-// shows "Force Close Garage" instead of the per-service label). Setting both
-// is the universally-supported fix. ConfiguredName might not exist in older
-// HAP-NodeJS — guard with a presence check instead of crashing.
 // Map ratgdo's garageDoorState string to HomeKit CurrentDoorState enum.
 // CurrentDoorState values: OPEN=0, CLOSED=1, OPENING=2, CLOSING=3, STOPPED=4.
 function mapDoorStateToHK(state) {
@@ -1146,6 +1139,13 @@ function mapDoorStateToHK(state) {
   }
 }
 
+// Set a service's HomeKit-displayed name with maximum compatibility.
+// Newer iOS (13+) reads Characteristic.ConfiguredName for service tiles in a
+// multi-service accessory; older iOS reads Characteristic.Name. Setting only
+// one means iOS may still fall back to the accessory's name (so every tile
+// shows "Force Close Garage" instead of the per-service label). Setting both
+// is the universally-supported fix. ConfiguredName might not exist in older
+// HAP-NodeJS — guard with a presence check instead of crashing.
 function setServiceName(service, name) {
   try { service.setCharacteristic(Characteristic.Name, name); } catch (e) { /* ignore */ }
   if (Characteristic.ConfiguredName) {
