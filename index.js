@@ -703,92 +703,101 @@ class RatgdoForceCloseAccessory {
       }
     }
 
-    // useForceClose mode: single POST, ratgdo simulates wall-button hold.
-    // Requires custom firmware that exposes the forceClose /setgdo handler
-    // (see README). The plugin sends that POST exactly once and never
-    // retries it — the two-press sequence, and any retry when the opener
-    // backs out, belong to the firmware (details below).
-    if (this.useForceClose) {
-      // v1.2.1: forceclose.5+ firmware does the full 2-press override
-      // sequence inside a single POST (~8.5s firmware-side: press-hold-
-      // release, 1.5s gap, press-hold-release). Plugin sends ONE POST and
-      // monitors status until door is Closed. No more retry logic in
-      // plugin — it's been moved into the firmware where the timing is
-      // tighter and more reliable.
-      //
-      // Total expected timeline from POST to Closed:
-      //   T+0:    POST forceClose
-      //   T+0:    firmware press 1
-      //   T+3.5s: firmware release 1 (door may start closing if photo eye clear)
-      //   T+5s:   firmware press 2 (override engages if photo eye blocked)
-      //   T+10s:  motor TTC ends, door begins motion
-      //   T+22s:  door fully Closed (~12s close time)
-      const t0 = Date.now();
-      const startState = status ? status.garageDoorState : 'unknown';
-      this.log.info(`Force-close: POST forceClose=${this.forceCloseHoldMs}ms — firmware will run the full 2-press hold sequence (~8.5s). Initial door=${startState}`);
-      try {
-        await this.postSetGdoMulti({ forceClose: this.forceCloseHoldMs });
-        this.log.info(`Force-close: POST returned 200 after ${Date.now() - t0}ms`);
-      } catch (err) {
-        this.log.error(`Force-close: POST failed — ${err.message}. Is the firmware patched (v3.4.4-forceclose.5+)? See README.`);
-        return 'failed';
-      }
+    return this.useForceClose ? this.runForceCloseDirect(status) : this.runForceCloseLegacy(status);
+  }
 
-      // Poll garageDoorState through the whole sequence. Print every state
-      // transition so the log shows exactly when each phase happens. The
-      // motor's first response usually shows up at ~T+10s (after press 2 +
-      // its own TTC); door physically Closed around T+22s.
-      const MAX_WAIT_MS = this.forceCloseMonitorWindowMs();
-      let lastState = startState;
-      let observedClosing = false;
-      let doorClosed = false;
-      // A forceClose sent while the door is still opening only stops it
-      // (current firmware: one press, no second press, door left Stopped).
-      // That is the firmware doing what it should, not a failed close, so
-      // it gets its own outcome below. When the pre-flight read failed the
-      // starting state is taken from the first state seen instead. Only
-      // the wording of the result differs: the door is still watched for
-      // the whole window, exactly as when a close fails.
-      let wasOpening = startState === 'Opening';
-
-      while (Date.now() - t0 < MAX_WAIT_MS) {
-        await sleep(DOOR_STATE_POLL_INTERVAL_MS);
-        const s = await this.getStatusJson('force-close monitoring');
-        if (!s) continue;
-        const state = s.garageDoorState;
-        // Keep the HomeKit door tile live (Closing → Closed) during the
-        // sequence; the regular status poll is paused while busy.
-        this.applyDoorState(state);
-        const elapsed = ((Date.now() - t0) / 1000).toFixed(1);
-        if (state !== lastState) {
-          this.log.info(`Force-close: +${elapsed}s — door=${lastState} → ${state}`);
-          lastState = state;
-          if (state === 'Closing') observedClosing = true;
-          if (state === 'Closed') { doorClosed = true; break; }
-          if (state === 'Opening' && startState === 'unknown' && !observedClosing) wasOpening = true;
-        }
-      }
-
-      const totalS = ((Date.now() - t0) / 1000).toFixed(1);
-      const stoppedOnly = wasOpening && !observedClosing && lastState === 'Stopped';
-      let outcome;
-      if (doorClosed) {
-        outcome = 'closed';
-        await sleep(FORCE_CLOSE_SETTLE_MS);
-        this.log.info(`Force-close: SUCCESS — door Closed after ${totalS}s${observedClosing ? '' : ' (no Closing state observed; door may have closed quickly)'}`);
-      } else if (stoppedOnly) {
-        outcome = 'stopped';
-        this.log.warn(`Force-close: the door was still opening, so the firmware only stopped it (door still Stopped after ${totalS}s) — a close request on an opening door does not close it. Request close again to close it.`);
-      } else if (observedClosing) {
-        outcome = 'unconfirmed';
-        this.log.warn(`Force-close: door reached Closing but not yet Closed within ${totalS}s. May still be in motion — check ratgdo state directly.`);
-      } else {
-        outcome = 'failed';
-        this.log.error(`Force-close: FAILED — door state never left ${lastState} within ${totalS}s. Firmware sequence completed but motor refused override. Possible causes: (a) running vanilla firmware without forceClose handler, (b) photo-eye is blocked at the GDO motor's own terminals (independent of ratgdo), (c) hold duration too short — try bumping forceCloseHoldMs.`);
-      }
-      return outcome;
+  // useForceClose mode: single POST, ratgdo simulates wall-button hold.
+  // Requires custom firmware that exposes the forceClose /setgdo handler
+  // (see README). The plugin sends that POST exactly once and never
+  // retries it — the two-press sequence, and any retry when the opener
+  // backs out, belong to the firmware (details below).
+  // `status` is the pre-flight reading, or null when that read failed.
+  async runForceCloseDirect(status) {
+    // v1.2.1: forceclose.5+ firmware does the full 2-press override
+    // sequence inside a single POST (~8.5s firmware-side: press-hold-
+    // release, 1.5s gap, press-hold-release). Plugin sends ONE POST and
+    // monitors status until door is Closed. No more retry logic in
+    // plugin — it's been moved into the firmware where the timing is
+    // tighter and more reliable.
+    //
+    // Total expected timeline from POST to Closed:
+    //   T+0:    POST forceClose
+    //   T+0:    firmware press 1
+    //   T+3.5s: firmware release 1 (door may start closing if photo eye clear)
+    //   T+5s:   firmware press 2 (override engages if photo eye blocked)
+    //   T+10s:  motor TTC ends, door begins motion
+    //   T+22s:  door fully Closed (~12s close time)
+    const t0 = Date.now();
+    const startState = status ? status.garageDoorState : 'unknown';
+    this.log.info(`Force-close: POST forceClose=${this.forceCloseHoldMs}ms — firmware will run the full 2-press hold sequence (~8.5s). Initial door=${startState}`);
+    try {
+      await this.postSetGdoMulti({ forceClose: this.forceCloseHoldMs });
+      this.log.info(`Force-close: POST returned 200 after ${Date.now() - t0}ms`);
+    } catch (err) {
+      this.log.error(`Force-close: POST failed — ${err.message}. Is the firmware patched (v3.4.4-forceclose.5+)? See README.`);
+      return 'failed';
     }
 
+    // Poll garageDoorState through the whole sequence. Print every state
+    // transition so the log shows exactly when each phase happens. The
+    // motor's first response usually shows up at ~T+10s (after press 2 +
+    // its own TTC); door physically Closed around T+22s.
+    const MAX_WAIT_MS = this.forceCloseMonitorWindowMs();
+    let lastState = startState;
+    let observedClosing = false;
+    let doorClosed = false;
+    // A forceClose sent while the door is still opening only stops it
+    // (current firmware: one press, no second press, door left Stopped).
+    // That is the firmware doing what it should, not a failed close, so
+    // it gets its own outcome below. When the pre-flight read failed the
+    // starting state is taken from the first state seen instead. Only
+    // the wording of the result differs: the door is still watched for
+    // the whole window, exactly as when a close fails.
+    let wasOpening = startState === 'Opening';
+
+    while (Date.now() - t0 < MAX_WAIT_MS) {
+      await sleep(DOOR_STATE_POLL_INTERVAL_MS);
+      const s = await this.getStatusJson('force-close monitoring');
+      if (!s) continue;
+      const state = s.garageDoorState;
+      // Keep the HomeKit door tile live (Closing → Closed) during the
+      // sequence; the regular status poll is paused while busy.
+      this.applyDoorState(state);
+      const elapsed = ((Date.now() - t0) / 1000).toFixed(1);
+      if (state !== lastState) {
+        this.log.info(`Force-close: +${elapsed}s — door=${lastState} → ${state}`);
+        lastState = state;
+        if (state === 'Closing') observedClosing = true;
+        if (state === 'Closed') { doorClosed = true; break; }
+        if (state === 'Opening' && startState === 'unknown' && !observedClosing) wasOpening = true;
+      }
+    }
+
+    const totalS = ((Date.now() - t0) / 1000).toFixed(1);
+    const stoppedOnly = wasOpening && !observedClosing && lastState === 'Stopped';
+    let outcome;
+    if (doorClosed) {
+      outcome = 'closed';
+      await sleep(FORCE_CLOSE_SETTLE_MS);
+      this.log.info(`Force-close: SUCCESS — door Closed after ${totalS}s${observedClosing ? '' : ' (no Closing state observed; door may have closed quickly)'}`);
+    } else if (stoppedOnly) {
+      outcome = 'stopped';
+      this.log.warn(`Force-close: the door was still opening, so the firmware only stopped it (door still Stopped after ${totalS}s) — a close request on an opening door does not close it. Request close again to close it.`);
+    } else if (observedClosing) {
+      outcome = 'unconfirmed';
+      this.log.warn(`Force-close: door reached Closing but not yet Closed within ${totalS}s. May still be in motion — check ratgdo state directly.`);
+    } else {
+      outcome = 'failed';
+      this.log.error(`Force-close: FAILED — door state never left ${lastState} within ${totalS}s. Firmware sequence completed but motor refused override. Possible causes: (a) running vanilla firmware without forceClose handler, (b) photo-eye is blocked at the GDO motor's own terminals (independent of ratgdo), (c) hold duration too short — try bumping forceCloseHoldMs.`);
+    }
+    return outcome;
+  }
+
+  // Legacy mode (useForceClose off): flash the obstruction bypass (Step 1),
+  // send the close (Step 2), wait for Closed, then restore what Step 1
+  // changed (Step 3). `status` is the pre-flight reading, or null when that
+  // read failed.
+  async runForceCloseLegacy(status) {
     const originalValue = status ? status[this.settingKey] : null;
     const restoreValue = (originalValue !== null && originalValue !== undefined)
       ? originalValue
