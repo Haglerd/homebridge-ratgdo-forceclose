@@ -355,6 +355,14 @@ const asyncTests = [];
   const { door } = feed(['Open', 'Open', 'Open']);
   assert.strictEqual(door.updates.filter(([n]) => n === 'CurrentDoorState').length, 1, 'repeated state pushed once');
 
+  // Anything that is not one of ratgdo's five door states shows as Open —
+  // including strings that happen to name built-in object properties.
+  for (const odd of ['Unknown', 'constructor', '__proto__', 'toString', 'closed', '']) {
+    const { door: oddDoor } = feed([odd]);
+    assert.strictEqual(oddDoor.lastUpdate(C), C.OPEN, `unrecognised state "${odd}" shows as Open`);
+    assert.strictEqual(oddDoor.lastUpdate(T), T.OPEN, `unrecognised state "${odd}" targets Open`);
+  }
+
   // Before the first poll the tile reads Open / target Open.
   const fresh = makeAccessory({}).acc.getServices()[1];
   asyncTests.push(async () => {
@@ -369,15 +377,21 @@ const asyncTests = [];
 // opens a socket.
 
 // In-memory stand-in for the ratgdo HTTP API. `status` is what
-// GET /status.json returns (null = unreachable); `onSetGdo(pairs, dev)` runs
-// on every POST /setgdo so a test can script how the door reacts.
-function attachFakeDevice(acc, { status, onSetGdo }) {
-  const dev = { status, posts: [], gets: 0 };
+// GET /status.json returns (null = unreachable, an Error = that error);
+// `onSetGdo(pairs, dev)` runs on every POST /setgdo so a test can script how
+// the door reacts. `script` is a list of statuses handed out one per GET,
+// the last one repeating. `onCommand(path, dev)` runs on POST /reboot and
+// POST /reconnectHomeKit.
+function attachFakeDevice(acc, { status, onSetGdo, script, onCommand }) {
+  const dev = { status, posts: [], bodies: [], gets: 0, commands: [] };
   acc.httpRequestWithAuth = async (urlStr, opts) => {
     const u = new URL(urlStr);
     assert.strictEqual(u.host, '127.0.0.1:9', 'request goes to the configured (fake) host');
     if (opts.method === 'GET' && u.pathname === '/status.json') {
       dev.gets++;
+      dev.lastGetOpts = opts;
+      if (script && script.length) dev.status = script.length > 1 ? script.shift() : script[0];
+      if (dev.status instanceof Error) throw dev.status;
       if (!dev.status) {
         const err = new Error('connect ECONNREFUSED');
         err.code = 'ECONNREFUSED';
@@ -388,8 +402,14 @@ function attachFakeDevice(acc, { status, onSetGdo }) {
     if (opts.method === 'POST' && u.pathname === '/setgdo') {
       const pairs = Object.fromEntries(new URLSearchParams(opts.body));
       dev.posts.push(pairs);
+      dev.bodies.push(opts.body);
       dev.lastPostOpts = opts;
       if (onSetGdo) onSetGdo(pairs, dev);
+      return { status: 200, body: '' };
+    }
+    if (opts.method === 'POST' && (u.pathname === '/reboot' || u.pathname === '/reconnectHomeKit')) {
+      dev.commands.push({ path: u.pathname, opts });
+      if (onCommand) onCommand(u.pathname, dev);
       return { status: 200, body: '' };
     }
     throw new Error(`unexpected request ${opts.method} ${u.pathname}`);
@@ -405,8 +425,8 @@ function attachFakeDevice(acc, { status, onSetGdo }) {
     let windowMs = null;
     acc.verifyCloseStarted = async (ms) => { windowMs = ms; return true; };
     acc.waitForDoorClosed = async () => true;
-    await acc.runForceClose();
-    return { windowMs, dev, log };
+    const outcome = await acc.runForceClose();
+    return { windowMs, dev, log, outcome };
   };
   const open = (extra) => Object.assign({ garageDoorState: 'Open', obstFromStatus: false, TTCseconds: 15 }, extra);
 
@@ -422,6 +442,12 @@ function attachFakeDevice(acc, { status, onSetGdo }) {
     assert.strictEqual(r.windowMs, 10000, 'TTC zeroed this run → base window');
     assert.deepStrictEqual(r.dev.posts[0], { obstFromStatus: 'true', TTCseconds: '0' }, 'Step 1 bundles TTCseconds=0');
     assert.deepStrictEqual(r.dev.posts[2], { obstFromStatus: 'false', TTCseconds: '15' }, 'Step 3 restores the original TTC');
+    assert.deepStrictEqual(
+      r.dev.bodies,
+      ['obstFromStatus=true&TTCseconds=0', 'garageDoorState=0', 'obstFromStatus=false&TTCseconds=15'],
+      'form bodies on the wire: the setting first, then TTCseconds'
+    );
+    assert.strictEqual(r.outcome, 'closed', 'confirmed legacy close resolves "closed"');
   });
   asyncTests.push(async () => {
     // Step 1 skipped (bypass already set): TTC is NOT zeroed even though
@@ -455,7 +481,14 @@ asyncTests.push(async () => {
       setTimeout(() => { d.status = { garageDoorState: 'Closed' }; }, 1300);
     },
   });
-  await acc.runForceClose();
+  const t0 = Date.now();
+  assert.strictEqual(await acc.runForceClose(), 'closed', 'confirmed close resolves "closed"');
+  // Read every 500ms (Closed, set at 1.3s, is seen by the read at 1.5s),
+  // then a 1s settle before the result is reported.
+  const tookMs = Date.now() - t0;
+  assert.ok(tookMs >= 2400 && tookMs < 3400, `Closed seen at ~1.5s plus the 1s settle (took ${tookMs}ms)`);
+  assert.strictEqual(dev.gets, 4, 'pre-flight read, then one read every 500ms until Closed');
+  assert.deepStrictEqual(dev.bodies, ['forceClose=3500'], 'forceClose form body');
   assert.deepStrictEqual(dev.posts, [{ forceClose: '3500' }], 'exactly one forceClose POST with the configured hold');
   const cur = door.updates.filter(([n]) => n === 'CurrentDoorState').map(([, v]) => v);
   assert.deepStrictEqual(cur, [C.OPEN, C.CLOSING, C.CLOSED], 'door tile shows Open → Closing → Closed during the force-close');
@@ -471,8 +504,9 @@ asyncTests.push(async () => {
   for (const useForceClose of [true, false]) {
     const { acc, log } = makeAccessory({ useForceClose });
     const dev = attachFakeDevice(acc, { status: { garageDoorState: 'Closed', obstFromStatus: false, TTCseconds: 5 } });
-    await acc.runForceClose();
+    assert.strictEqual(await acc.runForceClose(), 'already-closed', 'resolves "already-closed"');
     assert.deepStrictEqual(dev.posts, [], `already-closed door gets no POST (useForceClose=${useForceClose})`);
+    assert.strictEqual(dev.gets, 1, 'only the pre-flight read is made');
     assert.ok(log.has('info', /Pre-flight: door=Closed.*TTCseconds=5/), 'pre-flight logs door state and TTC');
     assert.strictEqual(log.has('info', /Pre-flight:.*obstFromStatus=false/), !useForceClose, 'pre-flight logs the obstruction setting only in legacy mode');
     assert.ok(log.has('info', /already closed/i), 'already-closed is logged');
@@ -626,22 +660,29 @@ asyncTests.push(async () => {
     });
     acc.verifyCloseStarted = async () => false;
     acc.waitForDoorClosed = async () => { throw new Error('must not wait for Closed when the close never started'); };
-    await acc.runForceClose();
-    return { dev, log };
+    const outcome = await acc.runForceClose();
+    return { dev, log, outcome };
   };
   const restore = { obstFromStatus: 'false', TTCseconds: '5' };
 
   asyncTests.push(async () => {
-    const { dev, log } = await runLegacyNoStart('Open');
+    const { dev, log, outcome } = await runLegacyNoStart('Open');
+    assert.strictEqual(outcome, 'failed', 'lost close resolves "failed"');
     assert.ok(log.has('error', /CRITICAL: door did not start closing/), 'lost close on an open door is CRITICAL');
     assert.ok(log.has('error', /restored automatically/), 'CRITICAL log says the restore is automatic');
     assert.ok(!log.has('error', /manual/i), 'no advice to restore manually');
     assert.deepStrictEqual(dev.posts[dev.posts.length - 1], restore, 'settings restored after the lost close');
+    assert.deepStrictEqual(
+      dev.bodies,
+      ['obstFromStatus=true&TTCseconds=0', 'garageDoorState=0', 'obstFromStatus=false&TTCseconds=5'],
+      'bypass, close, then the restore sent from the error path — same form body as a normal restore'
+    );
   });
   asyncTests.push(async () => {
     // Door was opening and the close left it Stopped: the opener only
     // stops an opening door. Not a critical failure.
-    const { dev, log } = await runLegacyNoStart('Opening', 'Stopped');
+    const { dev, log, outcome } = await runLegacyNoStart('Opening', 'Stopped');
+    assert.strictEqual(outcome, 'stopped', 'stop-only resolves "stopped"');
     assert.ok(!log.has('error', /./), 'no error logged when an opening door was only stopped');
     assert.ok(log.has('warn', /now Stopped.*only stops it/), 'explains that an opening door is only stopped');
     assert.deepStrictEqual(dev.posts[dev.posts.length - 1], restore, 'settings still restored');
@@ -666,7 +707,7 @@ asyncTests.push(async () => {
       onSetGdo: (pairs, d) => { if (pairs.forceClose) setTimeout(() => { d.status = { garageDoorState: 'Stopped' }; }, 100); },
     });
     const t0 = Date.now();
-    await acc.runForceClose();
+    assert.strictEqual(await acc.runForceClose(), 'stopped', 'stop-only resolves "stopped"');
     assert.deepStrictEqual(dev.posts, [{ forceClose: '3500' }], 'exactly one forceClose POST, no retry from the plugin');
     assert.ok(!log.has('error', /./), 'stop-only outcome logs no error');
     assert.ok(log.has('warn', /only stopped it/), 'stop-only outcome is explained');
@@ -702,11 +743,275 @@ asyncTests.push(async () => {
         setTimeout(() => { d.status = { garageDoorState: 'Stopped' }; }, 700);
       },
     });
-    await acc.runForceClose();
+    assert.strictEqual(await acc.runForceClose(), 'failed', 'resolves "failed"');
     assert.ok(log.has('error', /Force-close: FAILED/), 'a stopped door that never closes is a failure');
     assert.ok(!log.has('warn', /only stopped it/), 'not reported as a stop-only request');
   });
 }
+
+// --- Outcomes not covered above ---
+asyncTests.push(async () => {
+  // forceClose mode: the door starts closing but Closed is not seen in time.
+  const { acc, log } = makeAccessory({});
+  acc.forceCloseMonitorWindowMs = () => 1200;
+  const dev = attachFakeDevice(acc, {
+    status: { garageDoorState: 'Open' },
+    onSetGdo: (pairs, d) => { d.status = { garageDoorState: 'Closing' }; },
+  });
+  assert.strictEqual(await acc.runForceClose(), 'unconfirmed', 'Closing without Closed resolves "unconfirmed"');
+  assert.ok(log.has('warn', /door reached Closing but not yet Closed within/), 'unconfirmed close is a warning');
+  assert.ok(!log.has('error', /./), 'and not an error');
+  assert.strictEqual(dev.posts.length, 1, 'still exactly one POST');
+});
+asyncTests.push(async () => {
+  // forceClose mode: Closed seen without a Closing reading in between.
+  const { acc, log } = makeAccessory({});
+  attachFakeDevice(acc, {
+    status: { garageDoorState: 'Open' },
+    onSetGdo: (pairs, d) => { d.status = { garageDoorState: 'Closed' }; },
+  });
+  assert.strictEqual(await acc.runForceClose(), 'closed');
+  assert.ok(log.has('info', /Force-close: SUCCESS — door Closed after [\d.]+s \(no Closing state observed; door may have closed quickly\)/), 'success line notes the missing Closing reading');
+});
+asyncTests.push(async () => {
+  // forceClose mode: the POST is rejected.
+  const { acc } = makeAccessory({});
+  const dev = attachFakeDevice(acc, {
+    status: { garageDoorState: 'Open' },
+    onSetGdo: () => { throw new Error('HTTP 404 from fake'); },
+  });
+  assert.strictEqual(await acc.runForceClose(), 'failed', 'rejected POST resolves "failed"');
+  assert.strictEqual(dev.gets, 1, 'the door is not watched after a rejected POST');
+});
+asyncTests.push(async () => {
+  // Legacy mode: the close starts but Closed is not confirmed. The restore
+  // is still sent, without the settle wait.
+  const { acc, log } = makeAccessory({ useForceClose: false, postCloseSettleMs: 60000 });
+  const dev = attachFakeDevice(acc, { status: { garageDoorState: 'Open', obstFromStatus: false, TTCseconds: 0 } });
+  acc.verifyCloseStarted = async () => true;
+  acc.waitForDoorClosed = async () => false;
+  assert.strictEqual(await acc.runForceClose(), 'unconfirmed', 'unconfirmed legacy close resolves "unconfirmed"');
+  assert.ok(log.has('warn', /did not confirm Closed within 60000ms; proceeding with restore anyway/));
+  assert.deepStrictEqual(dev.bodies, ['obstFromStatus=true', 'garageDoorState=0', 'obstFromStatus=false'], 'bypass, close, restore');
+});
+
+// --- Legacy path: one retry of a POST that hit a connection error ---
+{
+  const connReset = () => Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
+  // failOn(pairs) picks the POSTs to fail; `failures` is how many times.
+  const runWithFailingPost = async (status, failOn, failures, makeErr) => {
+    const { acc, log } = makeAccessory({ useForceClose: false, postCloseSettleMs: 0 });
+    const dev = attachFakeDevice(acc, {
+      status,
+      onSetGdo: (pairs) => { if (failOn(pairs) && failures-- > 0) throw makeErr(); },
+    });
+    let readyWaits = 0;
+    const realWait = acc.waitForRatgdoReady.bind(acc);
+    acc.waitForRatgdoReady = async () => { readyWaits++; return realWait(); };
+    acc.verifyCloseStarted = async () => true;
+    acc.waitForDoorClosed = async () => true;
+    let outcome = null;
+    let error = null;
+    try { outcome = await acc.runForceClose(); } catch (err) { error = err; }
+    return { dev, log, outcome, error, readyWaits: () => readyWaits };
+  };
+  const bypassAlreadySet = { garageDoorState: 'Open', obstFromStatus: true, TTCseconds: 0 };
+  const isClose = (pairs) => pairs.garageDoorState === '0';
+
+  asyncTests.push(async () => {
+    // Close POST dropped once: wait for the device, send the same POST again.
+    const r = await runWithFailingPost(bypassAlreadySet, isClose, 1, connReset);
+    assert.strictEqual(r.outcome, 'closed');
+    assert.deepStrictEqual(r.dev.bodies, ['garageDoorState=0', 'garageDoorState=0'], 'the close POST is sent again, unchanged');
+    assert.strictEqual(r.readyWaits(), 1, 'the retry waits for the device to be ready first');
+    assert.ok(r.log.has('warn', /Transient connection error on garageDoorState=0 \(ECONNRESET\); waiting for ratgdo to be ready then retrying once/));
+  });
+  asyncTests.push(async () => {
+    // Dropped twice: one retry only, then the error is reported.
+    const r = await runWithFailingPost(bypassAlreadySet, isClose, 2, connReset);
+    assert.ok(r.error && r.error.code === 'ECONNRESET', 'second failure is thrown');
+    assert.strictEqual(r.dev.bodies.length, 2, 'two attempts, no more');
+  });
+  asyncTests.push(async () => {
+    // An HTTP error is not a connection error: no retry.
+    const r = await runWithFailingPost(bypassAlreadySet, isClose, 1, () => new Error('HTTP 500 from fake'));
+    assert.ok(r.error && /HTTP 500/.test(r.error.message), 'HTTP error is thrown');
+    assert.strictEqual(r.dev.bodies.length, 1, 'no second attempt');
+    assert.strictEqual(r.readyWaits(), 0);
+  });
+  asyncTests.push(async () => {
+    // Restore POST dropped once: the retry carries the same bundled pairs,
+    // in the same order.
+    const r = await runWithFailingPost(
+      { garageDoorState: 'Open', obstFromStatus: false, TTCseconds: 7 },
+      (pairs) => pairs.obstFromStatus === 'false', 1, connReset
+    );
+    assert.strictEqual(r.outcome, 'closed');
+    assert.deepStrictEqual(
+      r.dev.bodies,
+      ['obstFromStatus=true&TTCseconds=0', 'garageDoorState=0', 'obstFromStatus=false&TTCseconds=7', 'obstFromStatus=false&TTCseconds=7'],
+      'restore POST repeated with the setting and TTCseconds together'
+    );
+    assert.strictEqual(r.readyWaits(), 2, 'one wait after the Step 1 flash, one before the retry');
+  });
+}
+
+// --- Status reads: request options ---
+asyncTests.push(async () => {
+  const { acc } = makeAccessory({});
+  const dev = attachFakeDevice(acc, { status: { garageDoorState: 'Open' } });
+  await acc.getStatusJson();
+  assert.deepStrictEqual(dev.lastGetOpts, { method: 'GET', headers: { Connection: 'close' }, timeoutMs: 3000 }, 'status read: GET, fresh connection, 3s timeout');
+});
+
+// --- Legacy path: the close-start check itself (not stubbed) ---
+asyncTests.push(async () => {
+  const { acc, log } = makeAccessory({ useForceClose: false });
+  const dev = attachFakeDevice(acc, { script: [null, null, { garageDoorState: 'Open' }, { garageDoorState: 'Closing' }] });
+  const t0 = Date.now();
+  assert.strictEqual(await acc.verifyCloseStarted(5000), true, 'Closing counts as started');
+  const tookMs = Date.now() - t0;
+  assert.strictEqual(dev.gets, 4, 'failed reads are skipped, not fatal');
+  assert.ok(tookMs >= 1400 && tookMs < 2900, `500ms between reads (took ${tookMs}ms for 4 reads)`);
+  assert.strictEqual(dev.lastGetOpts.timeoutMs, 3000);
+  assert.ok(log.has('warn', /Status read failed during close-start check \(ECONNREFUSED\)/), 'failed reads are logged');
+  assert.ok(log.has('info', /ratgdo confirms door is Closing/));
+});
+asyncTests.push(async () => {
+  const { acc } = makeAccessory({ useForceClose: false });
+  attachFakeDevice(acc, { status: { garageDoorState: 'Closed' } });
+  assert.strictEqual(await acc.verifyCloseStarted(5000), true, 'Closed counts as started');
+});
+asyncTests.push(async () => {
+  const { acc } = makeAccessory({ useForceClose: false });
+  const dev = attachFakeDevice(acc, { status: { garageDoorState: 'Open' } });
+  const t0 = Date.now();
+  assert.strictEqual(await acc.verifyCloseStarted(1200), false, 'door still Open when the window ends');
+  assert.ok(Date.now() - t0 >= 1150, 'the whole window is used');
+  assert.ok(dev.gets >= 2 && dev.gets <= 3, `reads at 0, 0.5s and 1s (got ${dev.gets})`);
+});
+
+// --- Legacy path: the wait for Closed itself (not stubbed) ---
+asyncTests.push(async () => {
+  const { acc, log } = makeAccessory({ useForceClose: false, closeWaitMs: 5000 });
+  const dev = attachFakeDevice(acc, { script: [{ garageDoorState: 'Closing' }, null, { garageDoorState: 'Closing' }, { garageDoorState: 'Closed' }] });
+  const t0 = Date.now();
+  assert.strictEqual(await acc.waitForDoorClosed(), true, 'Closed is confirmed');
+  const tookMs = Date.now() - t0;
+  assert.strictEqual(dev.gets, 4, 'a failed read in the middle is skipped');
+  assert.ok(tookMs >= 1400 && tookMs < 2900, `500ms between reads (took ${tookMs}ms for 4 reads)`);
+  assert.strictEqual(log.lines.filter(([, m]) => /s: door=Closing/.test(m)).length, 1, 'each state is logged once');
+  assert.ok(log.has('info', /ratgdo confirms door is Closed/));
+});
+asyncTests.push(async () => {
+  const { acc } = makeAccessory({ useForceClose: false, closeWaitMs: 1000 });
+  const dev = attachFakeDevice(acc, { status: { garageDoorState: 'Closing' } });
+  assert.strictEqual(await acc.waitForDoorClosed(), false, 'not Closed within closeWaitMs');
+  assert.ok(dev.gets >= 2 && dev.gets <= 3, `reads at 0 and 0.5s (got ${dev.gets})`);
+});
+
+// --- Waiting for ratgdo to come back after a flash write ---
+asyncTests.push(async () => {
+  // Unreachable, then answering without a usable door state, then ready.
+  // "constructor" is a made-up state: it must not pass for a real one.
+  const { acc, log } = makeAccessory({ useForceClose: false });
+  const dev = attachFakeDevice(acc, {
+    script: [null, { garageDoorState: 'Unknown' }, {}, { garageDoorState: 'constructor' }, { garageDoorState: 'Open' }],
+  });
+  const t0 = Date.now();
+  assert.strictEqual(await acc.waitForRatgdoReady(), undefined, 'resolves with no value');
+  const tookMs = Date.now() - t0;
+  assert.strictEqual(dev.gets, 5, 'probes until a real door state is reported');
+  assert.ok(tookMs >= 950 && tookMs < 1900, `250ms between probes (took ${tookMs}ms for 5 probes)`);
+  assert.deepStrictEqual(dev.lastGetOpts, { method: 'GET', headers: { Connection: 'close' }, timeoutMs: 2000 }, 'probe: GET, fresh connection, 2s timeout');
+  assert.strictEqual(log.lines.filter(([, m]) => /HTTP up after \d+ms but GDO-comms not yet/.test(m)).length, 1, '"HTTP up" is logged once');
+  assert.ok(log.has('info', /HTTP up after \d+ms but GDO-comms not yet \(door=Unknown\); continuing to poll/));
+  assert.ok(log.has('info', /ratgdo fully ready \(door=Open\) after \d+ms \(HTTP-up at \d+ms, GDO-comms \+\d+ms\)/));
+  assert.ok(!log.has('warn', /./), 'no warning when the device comes back');
+});
+asyncTests.push(async () => {
+  // Ready on the first probe: nothing to say.
+  const { acc, log } = makeAccessory({ useForceClose: false });
+  const dev = attachFakeDevice(acc, { status: { garageDoorState: 'Stopped' } });
+  const linesBefore = log.lines.length;
+  await acc.waitForRatgdoReady();
+  assert.strictEqual(dev.gets, 1);
+  assert.strictEqual(log.lines.length, linesBefore, 'ready on the first probe logs nothing');
+});
+asyncTests.push(async () => {
+  // Unreachable once, then ready straight away.
+  const { acc, log } = makeAccessory({ useForceClose: false });
+  attachFakeDevice(acc, { script: [null, { garageDoorState: 'Closed' }] });
+  await acc.waitForRatgdoReady();
+  assert.ok(log.has('info', /ratgdo ready \(door=Closed\) after 2 probes/));
+});
+asyncTests.push(async () => {
+  // Never ready: gives up after interStepMaxWaitMs, with a warning.
+  const { acc, log } = makeAccessory({ useForceClose: false, interStepMaxWaitMs: 1000 });
+  attachFakeDevice(acc, { status: { garageDoorState: 'Unknown' } });
+  const t0 = Date.now();
+  await acc.waitForRatgdoReady();
+  assert.ok(Date.now() - t0 >= 950, 'waits the configured time');
+  assert.ok(log.has('warn', /ratgdo not fully ready after 1000ms \(\d+ probes\); proceeding anyway/));
+});
+asyncTests.push(async () => {
+  // An HTTP error is not "still rebooting": it is reported.
+  const { acc } = makeAccessory({ useForceClose: false });
+  attachFakeDevice(acc, { status: new Error('HTTP 500 from fake') });
+  await assert.rejects(() => acc.waitForRatgdoReady(), /HTTP 500/);
+});
+
+// --- Status poll: when the next read is scheduled ---
+asyncTests.push(async () => {
+  const { acc } = makeAccessory({});
+  const dev = attachFakeDevice(acc, { status: null });
+  const delays = [];
+  acc.scheduleNextPoll = (ms) => delays.push(ms);
+  await acc._pollTickFn();
+  assert.deepStrictEqual(delays, [3000], 'a failed read is followed by the next read at the normal interval');
+  dev.status = { garageDoorState: 'Closing' };
+  await acc._pollTickFn();
+  assert.deepStrictEqual(delays, [3000, 3000]);
+  assert.strictEqual(acc.lastDoorState, 'Closing', 'a good read reaches the door tile');
+  for (const flag of ['busy', 'rebootBusy', 'reconnectHKBusy']) {
+    const before = dev.gets;
+    acc[flag] = true;
+    await acc._pollTickFn();
+    acc[flag] = false;
+    assert.strictEqual(dev.gets, before, `no status read while ${flag} is set`);
+  }
+  assert.deepStrictEqual(delays, [3000, 3000, 3000, 3000, 3000], 'paused polls are rescheduled at the normal interval');
+});
+asyncTests.push(async () => {
+  // A poll that throws is logged and the next one comes at twice the interval.
+  const { acc, log } = makeAccessory({});
+  acc._pollTickFn = async () => { throw new Error('boom'); };
+  const armTimer = acc.scheduleNextPoll.bind(acc);
+  const delay = await new Promise((resolve) => {
+    armTimer(0);
+    acc.scheduleNextPoll = resolve;
+  });
+  clearTimeout(acc.statusPollTimer);
+  assert.strictEqual(delay, 6000, 'crashed poll backs off to 2x the interval');
+  assert.ok(log.has('warn', /Status poll tick crashed: boom/));
+});
+
+// --- Response bodies that arrive in pieces (loopback server) ---
+asyncTests.push(async () => {
+  const http = require('http');
+  const server = http.createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.write('{"garageDoorState":"Op');
+    setTimeout(() => res.end('en","note":"déjà vu"}'), 30);
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const { acc } = makeAccessory({ ratgdoHost: `http://127.0.0.1:${server.address().port}` });
+    assert.deepStrictEqual(await acc.getStatusJson(), { garageDoorState: 'Open', note: 'déjà vu' }, 'a body sent in two chunks is read whole');
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
 
 // --- forceClose path: monitoring window scales with the hold time ---
 {
@@ -717,7 +1022,261 @@ asyncTests.push(async () => {
   assert.ok(windowFor(10000) >= 35500, 'max hold: window covers both presses and the door travel');
 }
 
-Promise.all(asyncTests.map((t) => t())).then(() => {
+// ---------- 9. Trigger handlers (serial) ----------
+// The tile handlers arm timers (switch auto-reset, reconnect hold). These
+// checks swap the global setTimeout to read the delays and fire the
+// callbacks by hand, so they run one at a time after everything above.
+
+const serialTests = [];
+
+// Runs fn(timers, settle) with setTimeout captured: `timers` collects
+// { cb, ms } instead of arming anything; `settle()` lets pending promise
+// callbacks run.
+async function withCapturedTimers(fn) {
+  const realSetTimeout = global.setTimeout;
+  const timers = [];
+  global.setTimeout = (cb, ms) => { timers.push({ cb, ms }); return null; };
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  try {
+    await fn(timers, settle);
+  } finally {
+    global.setTimeout = realSetTimeout;
+  }
+}
+const delaysOf = (timers) => timers.map((t) => t.ms);
+const onUpdates = (svc) => svc.updates.filter(([n]) => n === 'On');
+
+// --- Force-close switch (momentary Switch UI) ---
+serialTests.push(async () => {
+  const { acc, log } = makeAccessory({ presentAsGarageDoor: false });
+  const sw = acc.getServices()[1];
+  let runs = 0;
+  let finish = null; // the stubbed sequence ends only when a test says so
+  acc.runForceClose = () => { runs++; return new Promise((resolve) => { finish = () => resolve('closed'); }); };
+  await withCapturedTimers(async (timers, settle) => {
+    await acc.handleOnSet(false);
+    assert.deepStrictEqual([runs, acc.busy, acc.lastFiredAt, timers.length], [0, false, 0, 0], 'switching Off does nothing');
+
+    acc.busy = true;
+    await acc.handleOnSet(true);
+    assert.ok(log.has('warn', /^Force close already in progress\. Ignoring\.$/), 'busy trigger is refused');
+    assert.deepStrictEqual([runs, acc.lastFiredAt, delaysOf(timers)], [0, 0, [800]], 'refused: nothing runs, switch resets after 800ms');
+    acc.busy = false;
+
+    assert.strictEqual(await acc.handleOnSet(true), undefined, 'handler resolves with no value');
+    assert.deepStrictEqual([runs, acc.busy], [1, true], 'accepted trigger starts the sequence and marks busy before returning');
+    assert.ok(acc.lastFiredAt > 0, 'cooldown clock starts when the trigger is accepted');
+    await settle();
+    assert.strictEqual(acc.busy, true, 'busy for as long as the sequence runs');
+    finish();
+    await settle();
+    assert.strictEqual(acc.busy, false, 'busy cleared when the sequence ends');
+    assert.deepStrictEqual(delaysOf(timers), [800, 500], 'switch resets 500ms after the sequence ends');
+    assert.ok(log.has('info', /^Force close sequence complete\.$/));
+
+    acc.busy = true; // cooldown is checked before busy
+    await acc.handleOnSet(true);
+    acc.busy = false;
+    assert.ok(log.has('warn', /^Cooldown active, 20s remaining\. Ignoring\.$/), 'trigger inside the cooldown is refused');
+    assert.deepStrictEqual([runs, delaysOf(timers)], [1, [800, 500, 800]]);
+
+    assert.strictEqual(onUpdates(sw).length, 0, 'nothing pushed until a reset timer fires');
+    timers[0].cb();
+    assert.deepStrictEqual(onUpdates(sw), [['On', false]], 'reset timer turns the switch back Off');
+  });
+});
+serialTests.push(async () => {
+  // A sequence that throws: logged, busy cleared, switch reset.
+  const { acc, log } = makeAccessory({ presentAsGarageDoor: false });
+  acc.runForceClose = async () => { throw new Error('kaboom'); };
+  await withCapturedTimers(async (timers, settle) => {
+    await acc.handleOnSet(true);
+    await settle();
+    assert.ok(log.has('error', /^Force close error: kaboom$/));
+    assert.ok(!log.has('info', /sequence complete/));
+    assert.deepStrictEqual([acc.busy, delaysOf(timers)], [false, [500]]);
+  });
+});
+serialTests.push(async () => {
+  // No host configured.
+  const log = makeLog();
+  const acc = new Accessory(log, { name: 'No Host', presentAsGarageDoor: false, enableRebootButton: true, enableReconnectHKButton: true }, fakeApi);
+  let runs = 0;
+  acc.runForceClose = acc.runReboot = acc.runReconnectHK = async () => { runs++; };
+  await withCapturedTimers(async (timers) => {
+    await acc.handleOnSet(true);
+    await acc.handleRebootOnSet(true);
+    await acc.handleReconnectHKOnSet(true);
+    assert.ok(log.has('error', /^ratgdoHost not configured\. Aborting\.$/));
+    assert.ok(log.has('error', /^ratgdoHost not configured\. Aborting reboot\.$/));
+    assert.ok(log.has('error', /^ratgdoHost not configured\. Aborting reconnect-HomeKit\.$/));
+    assert.deepStrictEqual([runs, delaysOf(timers)], [0, [800, 800, 800]], 'nothing runs; each switch resets after 800ms');
+    assert.deepStrictEqual([acc.busy, acc.rebootBusy, acc.reconnectHKBusy], [false, false, false]);
+    assert.deepStrictEqual([acc.lastFiredAt, acc.lastRebootAt, acc.lastReconnectHKAt], [0, 0, 0], 'no cooldown started');
+  });
+});
+
+// --- Garage-door tile: the slider ---
+serialTests.push(async () => {
+  const T = fakeCharacteristic.TargetDoorState;
+  const { acc, log } = makeAccessory({});
+  const services = acc.getServices();
+  let runs = 0;
+  let finish = null; // the stubbed sequence ends only when a test says so
+  acc.runForceClose = () => { runs++; return new Promise((resolve) => { finish = () => resolve('closed'); }); };
+  const dev = attachFakeDevice(acc, { status: { garageDoorState: 'Open' } });
+  await withCapturedTimers(async (timers, settle) => {
+    assert.strictEqual(await acc.handleTargetDoorStateSet(T.CLOSED), undefined, 'slider handler resolves with no value');
+    assert.deepStrictEqual([runs, acc.busy], [1, true], 'slider to Closed starts the force-close and marks busy before returning');
+    finish();
+    await settle();
+    assert.strictEqual(acc.busy, false);
+    assert.ok(log.has('info', /^Force close sequence complete\.$/));
+
+    await acc.handleTargetDoorStateSet(T.CLOSED);
+    assert.ok(log.has('warn', /^Cooldown active, 20s remaining\. Ignoring\.$/), 'slider to Closed inside the cooldown is refused');
+    assert.strictEqual(runs, 1);
+
+    // Slider to Open is a plain open request; it is sent even inside the
+    // force-close cooldown and while a sequence is running.
+    acc.busy = true;
+    assert.strictEqual(await acc.handleTargetDoorStateSet(T.OPEN), undefined);
+    acc.busy = false;
+    assert.deepStrictEqual(dev.bodies, ['garageDoorState=1'], 'slider to Open sends garageDoorState=1');
+    assert.ok(log.has('info', /^Open requested via HomeKit slider — POST garageDoorState=1$/));
+    assert.strictEqual(runs, 1, 'slider to Open does not run a force-close');
+
+    await acc.handleTargetDoorStateSet(7);
+    assert.deepStrictEqual([runs, dev.bodies.length], [1, 1], 'any other value is ignored');
+
+    // There is no momentary switch in this mode: reset timers, if any, are harmless.
+    assert.doesNotThrow(() => timers.forEach((t) => t.cb()));
+    for (const svc of services) assert.strictEqual(onUpdates(svc).length, 0, 'no On characteristic is pushed in garage-door mode');
+  });
+});
+serialTests.push(async () => {
+  // Slider to Open when the POST fails: logged, not thrown.
+  const T = fakeCharacteristic.TargetDoorState;
+  const { acc, log } = makeAccessory({});
+  attachFakeDevice(acc, { status: { garageDoorState: 'Closed' }, onSetGdo: () => { throw new Error('HTTP 500 from fake'); } });
+  await acc.handleTargetDoorStateSet(T.OPEN);
+  assert.ok(log.has('error', /^Open POST failed: HTTP 500 from fake$/));
+});
+
+// --- Reboot switch ---
+serialTests.push(async () => {
+  const { acc, log } = makeAccessory({ enableRebootButton: true });
+  const rebootSwitch = acc.getServices()[2];
+  const dev = attachFakeDevice(acc, { status: { garageDoorState: 'Closed' } });
+  acc.cachedAuth = { nonce: 'stale after reboot' };
+  await withCapturedTimers(async (timers, settle) => {
+    await acc.handleRebootOnSet(false);
+    assert.deepStrictEqual([dev.commands.length, timers.length], [0, 0], 'switching Off does nothing');
+
+    acc.rebootBusy = true;
+    await acc.handleRebootOnSet(true);
+    acc.rebootBusy = false;
+    assert.ok(log.has('warn', /^Reboot already in progress\. Ignoring\.$/));
+    assert.deepStrictEqual([dev.commands.length, acc.lastRebootAt, delaysOf(timers)], [0, 0, [800]]);
+
+    await acc.handleRebootOnSet(true);
+    assert.strictEqual(acc.rebootBusy, true, 'busy before the handler returns');
+    await settle();
+    assert.deepStrictEqual(dev.commands, [{
+      path: '/reboot',
+      opts: { method: 'POST', headers: { Connection: 'close', 'Content-Length': '0' }, timeoutMs: 5000 },
+    }], 'one empty POST /reboot with a 5s timeout');
+    assert.strictEqual(acc.cachedAuth, null, 'cached digest nonce dropped after a reboot');
+    assert.ok(log.has('info', /^Sending reboot command to ratgdo$/));
+    assert.ok(log.has('info', /^Reboot command sent\. ratgdo will be unavailable for ~30s\.$/));
+    assert.deepStrictEqual([acc.rebootBusy, delaysOf(timers)], [false, [800, 500]]);
+
+    await acc.handleRebootOnSet(true);
+    assert.ok(log.has('warn', /^Reboot cooldown active, 60s remaining\. Ignoring\.$/));
+    assert.deepStrictEqual([dev.commands.length, delaysOf(timers)], [1, [800, 500, 800]]);
+
+    timers[1].cb();
+    assert.deepStrictEqual(onUpdates(rebootSwitch), [['On', false]], 'reset timer turns the Reboot switch back Off');
+  });
+});
+serialTests.push(async () => {
+  // Reboot POST fails: logged, nonce cache kept, switch reset.
+  const { acc, log } = makeAccessory({ enableRebootButton: true });
+  attachFakeDevice(acc, { status: null, onCommand: () => { throw new Error('HTTP 500 from fake'); } });
+  const cached = acc.cachedAuth = { nonce: 'still good' };
+  await withCapturedTimers(async (timers, settle) => {
+    await acc.handleRebootOnSet(true);
+    await settle();
+    assert.ok(log.has('error', /^Reboot error: HTTP 500 from fake$/));
+    assert.ok(!log.has('info', /Reboot command sent/));
+    assert.strictEqual(acc.cachedAuth, cached);
+    assert.deepStrictEqual([acc.rebootBusy, delaysOf(timers)], [false, [500]]);
+  });
+});
+
+// --- Reconnect HomeKit switch ---
+{
+  // After the POST (whether it worked or not) status polling stays paused
+  // for the cooldown time, never less than 10s and never more than 30s.
+  const reconnect = async (reconnectHKCooldownMs, wantHoldMs, fail) => {
+    const { acc, log } = makeAccessory(Object.assign({ enableReconnectHKButton: true }, reconnectHKCooldownMs ? { reconnectHKCooldownMs } : {}));
+    const reconnectSwitch = acc.getServices()[2];
+    const dev = attachFakeDevice(acc, {
+      status: { garageDoorState: 'Closed' },
+      onCommand: () => { if (fail) throw new Error('HTTP 500 from fake'); },
+    });
+    const cached = acc.cachedAuth = { nonce: 'still good' };
+    await withCapturedTimers(async (timers, settle) => {
+      await acc.handleReconnectHKOnSet(true);
+      assert.strictEqual(acc.reconnectHKBusy, true, 'busy before the handler returns');
+      await settle();
+      assert.deepStrictEqual(dev.commands, [{
+        path: '/reconnectHomeKit',
+        opts: { method: 'POST', headers: { Connection: 'close', 'Content-Length': '0' }, timeoutMs: 5000 },
+      }], 'one empty POST /reconnectHomeKit with a 5s timeout');
+      assert.strictEqual(acc.cachedAuth, cached, 'digest nonce cache kept (the device does not restart)');
+      assert.ok(log.has('info', /^Sending reconnect-HomeKit command to ratgdo$/));
+      assert.strictEqual(log.has('info', /^Reconnect-HomeKit command sent\. WiFi will cycle and HomeSpan will re-attach within ~10s\.$/), !fail);
+      assert.strictEqual(log.has('error', /^Reconnect-HomeKit error: HTTP 500 from fake$/), !!fail);
+      assert.deepStrictEqual(delaysOf(timers), [500, wantHoldMs], `switch resets after 500ms; hold is ${wantHoldMs}ms for a ${reconnectHKCooldownMs || 'default'} cooldown`);
+      assert.strictEqual(acc.reconnectHKBusy, true, 'still busy (status polling paused) during the hold');
+
+      await acc.handleReconnectHKOnSet(true);
+      const cooldownS = Math.ceil((reconnectHKCooldownMs || 30000) / 1000);
+      assert.ok(log.has('warn', new RegExp(`^Reconnect-HomeKit cooldown active, ${cooldownS}s remaining\\. Ignoring\\.$`)));
+      assert.deepStrictEqual([dev.commands.length, delaysOf(timers)], [1, [500, wantHoldMs, 800]]);
+
+      timers[1].cb();
+      assert.strictEqual(acc.reconnectHKBusy, false, 'hold timer releases the busy flag');
+      timers[0].cb();
+      assert.deepStrictEqual(onUpdates(reconnectSwitch), [['On', false]], 'reset timer turns the Reconnect switch back Off');
+    });
+  };
+  serialTests.push(
+    () => reconnect(null, 30000),
+    () => reconnect(5000, 10000),
+    () => reconnect(20000, 20000),
+    () => reconnect(600000, 30000),
+    () => reconnect(null, 30000, true),
+    () => reconnect(5000, 10000, true),
+  );
+  serialTests.push(async () => {
+    const { acc, log } = makeAccessory({ enableReconnectHKButton: true });
+    const dev = attachFakeDevice(acc, { status: { garageDoorState: 'Closed' } });
+    await withCapturedTimers(async (timers) => {
+      await acc.handleReconnectHKOnSet(false);
+      assert.deepStrictEqual([dev.commands.length, timers.length], [0, 0], 'switching Off does nothing');
+      acc.reconnectHKBusy = true;
+      await acc.handleReconnectHKOnSet(true);
+      assert.ok(log.has('warn', /^Reconnect-HomeKit already in progress\. Ignoring\.$/));
+      assert.deepStrictEqual([dev.commands.length, acc.lastReconnectHKAt, delaysOf(timers)], [0, 0, [800]]);
+    });
+  });
+}
+
+Promise.all(asyncTests.map((t) => t())).then(async () => {
+  for (const t of serialTests) await t();
+}).then(() => {
   console.log('OK — all smoke tests passed (', [
     'package.json',
     'config.schema.json',
@@ -731,6 +1290,11 @@ Promise.all(asyncTests.map((t) => t())).then(() => {
     'force-close door tile updates',
     'completion logging',
     'digest auth',
+    'retry of a dropped POST',
+    'status-read loops',
+    'status poll scheduling',
+    'chunked responses',
+    'trigger handlers',
   ].join(', '), ')');
 }).catch((err) => {
   console.error(err);
