@@ -126,6 +126,41 @@ Priority-ordered list of pending work items. Top = next to work.
 **Notes:** index.js:157 (inline require per instance), 514, 532, 539, 546. Type-safety/hygiene category; no state-machine touch.
 
 
+### [P2] httpRequest never settles if the connection drops mid-response
+**Status:** queued
+**Acceptance:** A fake server that sends headers plus a partial body and then destroys the socket makes httpRequest reject (transient-class error code) within the timeout; existing smoke tests pass
+**Source:** codebase-audit 2026-12-13
+**Complexity:** S
+**Notes:** index.js:1311-1330. No res.on('error'/'aborted'/'close') handler; req timeout is an idle-socket timer and does not fire once the socket is gone (reproduced on Node 24). A ratgdo crash after headers hangs getStatusJson forever: the poll tick never reschedules, and inside the force-close monitor loop this.busy stays true until restart. Async-safety; transport-only fix, no state-machine edit; deploy-to-Pi smoke recommended.
+
+### [P3] Reboot switch releases rebootBusy immediately, so polling hits the device while it reboots
+**Status:** queued
+**Acceptance:** After a successful Reboot tap no status polls are sent for a named recovery window (~30s), then rebootBusy clears; verified with fake timers
+**Source:** codebase-audit 2026-12-13
+**Complexity:** S
+**Notes:** index.js:478-484 vs poll-skip comment at 550-553. Reconnect-HomeKit already holds its busy flag for a recovery window (index.js:528-531); reboot does not, so ~30s of failing polls and warn lines follow each reboot. Distinct from closed #42. No state-machine touch; no schema-sync.
+
+### [P3] Status-poll failure warning logs on every tick while ratgdo is offline
+**Status:** queued
+**Acceptance:** During a continuous outage the poll logs the first failure, then at most one reminder per N minutes (or debug), plus one info line on recovery; pre-flight and monitor-loop messages unchanged
+**Source:** codebase-audit 2026-12-13
+**Complexity:** S
+**Notes:** index.js:1011-1017, called from the poll at 570. ~1,200 warn lines/hour at the 3s poll when the device is off. Closed #54 only changed wording. Logging hygiene; no state-machine touch.
+
+### [P3] Orphaned DOOR_STATE_TO_HK comment sits above TRIGGERS
+**Status:** queued
+**Acceptance:** The door-state comment (index.js:69-73) sits directly above DOOR_STATE_TO_HK (line 107); TRIGGERS keeps only its own comment; npm test passes
+**Source:** codebase-audit 2026-12-13
+**Complexity:** S
+**Notes:** Comment-only change. Separate from the setServiceName comment item.
+
+### [P3] Unreachable timeoutMs = 5000 default in httpRequest and single-use _pollTickFn field
+**Status:** queued
+**Acceptance:** No bare 5000 in httpRequest (default dropped or named); _pollTickFn replaced by a closure/argument or documented; behaviour unchanged; npm test passes
+**Source:** codebase-audit 2026-12-13
+**Complexity:** S
+**Notes:** index.js:1286 (every caller passes timeoutMs explicitly); index.js:256, 575, 588 (_pollTickFn written once, read once). Simplification; no state-machine touch.
+
 ---
 
 ## Force-close-touch findings (DO NOT auto-queue)
@@ -143,6 +178,12 @@ These findings touch force-close state-machine timing. Human review required bef
 **Category:** oversized-function / magic-number / state-machine
 **Confidence:** high
 **Detail:** runForceClose mixes the useForceClose monitor loop and the legacy obstFromStatus Step 1/2/3 sequence in one function. POLL_INTERVAL_MS=500, SETTLE_AFTER_CLOSED_MS=1000, probeIntervalMs=500, verifyCloseStarted maxWaitMs=10000 and waitForRatgdoReady pollIntervalMs=250 are local literals. Splitting into hold/legacy functions and hoisting constants touches obstFromStatus ordering and close-monitoring timing. Human review required; do not auto-queue.
+
+### [FC-3] waitForRatgdoReady aborts on HTTP 5xx / non-JSON during the post-reboot probe (force-close-touch)
+**File:line:** index.js:1112-1114 (reached from 851 and 1055)
+**Category:** state-machine / async-safety
+**Confidence:** medium
+**Detail:** Legacy obstFromStatus path only. After the Step 1 flash write ratgdo reboots; a booting ESP can answer 500/503. httpRequest rejects with a plain Error (no .code) that isTransientConnectionError does not match, so the probe rethrows instead of polling until interStepMaxWaitMs. The finally restores obstFromStatus, but Step 2 (close) never runs. Candidate fix: treat 5xx/non-JSON as "not ready yet" during the probe. Touches legacy force-close timing; human review required; do not auto-queue.
 
 ---
 
