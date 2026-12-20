@@ -161,6 +161,20 @@ Priority-ordered list of pending work items. Top = next to work.
 **Complexity:** S
 **Notes:** index.js:1286 (every caller passes timeoutMs explicitly); index.js:256, 575, 588 (_pollTickFn written once, read once). Simplification; no state-machine touch.
 
+### [P2] applyDoorState shows the tile as Open when ratgdo reports a non-door state such as "Unknown"
+**Status:** queued
+**Acceptance:** A status reading whose garageDoorState is not one of the five DOOR_STATE_TO_HK keys ("Unknown", "", "constructor") leaves lastDoorState and the HomeKit CurrentDoorState/TargetDoorState untouched and logs nothing as a door transition; a valid state after it still updates normally; npm test passes with a new case
+**Source:** codebase-audit 2026-12-20
+**Complexity:** S
+**Notes:** index.js:617-626. The guard is only `typeof state !== 'string'`, so "Unknown" (which the plugin's own comments at index.js:69-73 and 1067 say ratgdo reports while its door comms start, e.g. after the Reboot switch) is stored and pushed through mapDoorStateToHK, which turns it into OPEN. A closed door then flashes Open in HomeKit (notification/automation risk) and back to Closed. isDoorState (index.js:1185) already exists for exactly this check. Defensive-parsing category. Only the tile update changes; the force-close monitor loops compare raw state themselves and are not edited. Deploy-to-Pi smoke recommended.
+
+### [P3] runReboot and runReconnectHK repeat the same POST request block
+**Status:** queued
+**Acceptance:** One small helper (e.g. postCommand(path)) issues the POST with the Connection/Content-Length headers and COMMAND_POST_TIMEOUT_MS; runReboot keeps its cachedAuth reset; log text and behaviour unchanged; npm test passes
+**Source:** codebase-audit 2026-12-20
+**Complexity:** S
+**Notes:** index.js:492-501 and 540-548: identical httpRequestWithAuth(url, { method: 'POST', headers: { 'Connection': 'close', 'Content-Length': '0' }, timeoutMs: COMMAND_POST_TIMEOUT_MS }) apart from the path. Remaining duplication after acceptTrigger was extracted (see the 2026-11-29 switch-handler item, which covers the handlers, not these two methods). Duplication category; no state-machine touch; no schema-sync.
+
 ---
 
 ## Force-close-touch findings (DO NOT auto-queue)
@@ -184,6 +198,12 @@ These findings touch force-close state-machine timing. Human review required bef
 **Category:** state-machine / async-safety
 **Confidence:** medium
 **Detail:** Legacy obstFromStatus path only. After the Step 1 flash write ratgdo reboots; a booting ESP can answer 500/503. httpRequest rejects with a plain Error (no .code) that isTransientConnectionError does not match, so the probe rethrows instead of polling until interStepMaxWaitMs. The finally restores obstFromStatus, but Step 2 (close) never runs. Candidate fix: treat 5xx/non-JSON as "not ready yet" during the probe. Touches legacy force-close timing; human review required; do not auto-queue.
+
+### [FC-4] runForceCloseLegacy repeats its own expressions (force-close-touch)
+**File:line:** index.js:827/839, 871/878, 912-914/926-928, 916/919
+**Category:** duplication / state-machine
+**Confidence:** high
+**Detail:** Found by codebase-audit 2026-12-20. Legacy obstFromStatus path only. The willBundleTtc condition (827) is written out again at 839; CLOSE_START_BASE_MS + ttcSeconds * 1000 is computed twice (871, 878); the restore pairs object is built in both Step 3 (912-914) and the finally block (926-928); flashApplied = false is set in both branches of the Step 3 if/else (916, 919). Pure simplification with no intended behaviour change, but every line sits in the Step 1/2/3 sequence and its restore-on-error path. Human review required; do not auto-queue.
 
 ---
 
