@@ -175,6 +175,27 @@ Priority-ordered list of pending work items. Top = next to work.
 **Complexity:** S
 **Notes:** index.js:492-501 and 540-548: identical httpRequestWithAuth(url, { method: 'POST', headers: { 'Connection': 'close', 'Content-Length': '0' }, timeoutMs: COMMAND_POST_TIMEOUT_MS }) apart from the path. Remaining duplication after acceptTrigger was extracted (see the 2026-11-29 switch-handler item, which covers the handlers, not these two methods). Duplication category; no state-machine touch; no schema-sync.
 
+### [P2] Garage-door tile stays on "Closing..." after a refused or failed force-close
+**Status:** queued
+**Acceptance:** With presentAsGarageDoor on, setting TargetDoorState to CLOSED while the cooldown is running (or while busy, or with no host), and separately a force-close that ends 'failed' with the door still Open, both leave TargetDoorState pushed back to targetForDoorState(lastDoorState); a successful close still ends at CLOSED; npm test passes with new cases
+**Source:** codebase-audit 2026-12-27
+**Complexity:** S
+**Notes:** index.js:387-393, 411-429, 441-456, 462-469, 617-626. handleTargetDoorStateSet hands CLOSED to triggerForceClose and returns. When acceptTrigger refuses the tap, and again in the .finally at 452-455, the only tile reset is resetMomentarySwitch(this.switchService), which does nothing when the accessory is a garage door (no switchService). The only code that writes TargetDoorState back is applyDoorState, which returns early when the door state has not changed (619). So HomeKit keeps Target=CLOSED with Current=OPEN and the Home app shows "Closing..." until the door next moves. Confidence medium (read from code, not reproduced). Same stuck-slider symptom as the queued open-path item, which covers the Open POST failing; one fix could cover both. Only the tile reconciliation around the trigger changes; runForceClose and the monitor loops are not edited. No schema-sync. Deploy-to-Pi smoke recommended.
+
+### [P3] formatVal is a one-line String() wrapper
+**Status:** queued
+**Acceptance:** formatVal removed and its callers use String(v) directly; request bodies and log text byte-identical; npm test and lint pass
+**Source:** codebase-audit 2026-12-27
+**Complexity:** S
+**Notes:** index.js:1273-1275, callers at 353, 838, 1031, 1278. function formatVal(v) { return String(v); } adds no logic and is not referenced in tests/. Two callers (838 and describePairs at 1278) sit in or serve legacy force-close logging and 1031 builds the /setgdo body, but only the stringification call changes; no timing or ordering is touched. Dead-code / wrapper category; no schema-sync.
+
+### [P3] { 'Connection': 'close' } header literal repeated at every outbound call
+**Status:** queued
+**Acceptance:** httpRequest defaults Connection to 'close' (callers may still override) or one named header constant is used; outgoing headers unchanged, asserted against the smoke test's fake device; the waitForRatgdoReady call at index.js:1088 is left alone; npm test passes
+**Source:** codebase-audit 2026-12-27
+**Complexity:** S
+**Notes:** index.js:497, 545, 1007, 1039 (and 1088 in waitForRatgdoReady, excluded as force-close-touch). The same header is built inline at each site, while the reason for it (ratgdo's HTTP server does not survive keep-alive) is explained only at 1037-1038. Complements the 2026-12-20 runReboot/runReconnectHK item and could land with it. Duplication category; no state-machine edit; no schema-sync.
+
 ---
 
 ## Force-close-touch findings (DO NOT auto-queue)
@@ -204,6 +225,12 @@ These findings touch force-close state-machine timing. Human review required bef
 **Category:** duplication / state-machine
 **Confidence:** high
 **Detail:** Found by codebase-audit 2026-12-20. Legacy obstFromStatus path only. The willBundleTtc condition (827) is written out again at 839; CLOSE_START_BASE_MS + ttcSeconds * 1000 is computed twice (871, 878); the restore pairs object is built in both Step 3 (912-914) and the finally block (926-928); flashApplied = false is set in both branches of the Step 3 if/else (916, 919). Pure simplification with no intended behaviour change, but every line sits in the Step 1/2/3 sequence and its restore-on-error path. Human review required; do not auto-queue.
+
+### [FC-5] Pre-flight read failure falls through to forceClose with no Closed-door guard (force-close-touch)
+**File:line:** index.js:703-719, 728-752
+**Category:** state-machine / defensive-safety
+**Confidence:** low
+**Detail:** Found by codebase-audit 2026-12-27. When getStatusJson('pre-flight') returns null (ratgdo briefly unreachable), runForceClose skips the already-Closed early exit and runForceCloseDirect still POSTs forceClose=<ms>, which makes the firmware run its two wall-button presses. Legacy mode is harmless here because garageDoorState=0 on a closed door is a no-op. What the direct path does to an already-Closed door depends on the firmware and is unconfirmed: a simulated wall-button press could open it. Possible mitigations: retry the pre-flight once, or refuse to send when lastDoorState (kept by the poll) is Closed. Both change force-close gating; confirm the firmware behaviour first. Human review required; do not auto-queue.
 
 ---
 
